@@ -1,0 +1,127 @@
+name: PR-Agent (Reusable Workflow)
+
+on:
+  workflow_call:
+    inputs:
+      model:
+        description: "LLM model in LiteLLM format (e.g., openai/<opencode-model-id>, openai/gpt-4o, anthropic/claude-3-5-sonnet-20241022, gemini/gemini-2.0-flash)"
+        required: false
+        type: string
+        default: "openai/gpt-4o"
+      api_base:
+        description: "OpenAI-compatible base URL (e.g., https://opencode.ai/inference/openai/v1 for OpenCode Console or https://opencode.ai/inference/go/openai/v1 for OpenCode Go)"
+        required: false
+        type: string
+        default: ""
+      custom_model_max_tokens:
+        description: "Context token limit for custom/OpenCode models (e.g., 128000). Leave empty to use PR-Agent's default."
+        required: false
+        type: string
+        default: ""
+      use_global_settings_file:
+        description: "Load the organization-wide .pr_agent.toml from global_settings_repo"
+        required: false
+        type: string
+        default: "true"
+      global_settings_repo:
+        description: "Repository in the same org containing the global .pr_agent.toml (default: workflows)"
+        required: false
+        type: string
+        default: "workflows"
+    secrets:
+      APP_ID:
+        description: "GitHub App ID used to post reviews and suggestions under the bot identity"
+        required: true
+      APP_PRIVATE_KEY:
+        description: "GitHub App private key (PEM)"
+        required: true
+      OPENCODE_API_KEY:
+        description: "OpenCode Console/Go API key (OpenAI-compatible endpoint)"
+        required: false
+      OPENAI_API_KEY:
+        description: "OpenAI API key (optional if using OpenCode or another provider)"
+        required: false
+      ANTHROPIC_API_KEY:
+        description: "Anthropic API key (optional if using another provider)"
+        required: false
+      GEMINI_API_KEY:
+        description: "Google AI Studio / Gemini API key (optional if using another provider)"
+        required: false
+
+jobs:
+  pr-agent:
+    name: Run PR-Agent
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+      contents: write
+
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ (inputs.use_global_settings_file == 'true' && inputs.global_settings_repo != '' && inputs.global_settings_repo != github.event.repository.name) && format('{0},{1}', github.event.repository.name, inputs.global_settings_repo) || github.event.repository.name }}
+
+      - name: Configure LLM provider and global settings
+        shell: bash
+        env:
+          INPUT_API_BASE: ${{ inputs.api_base }}
+          INPUT_MAX_TOKENS: ${{ inputs.custom_model_max_tokens }}
+          INPUT_USE_GLOBAL_SETTINGS: ${{ inputs.use_global_settings_file }}
+          INPUT_GLOBAL_SETTINGS_REPO: ${{ inputs.global_settings_repo }}
+          SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          SECRET_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -n "$INPUT_API_BASE" ]; then
+            printf 'OPENAI__API_BASE=%s\n' "$INPUT_API_BASE" >> "$GITHUB_ENV"
+            if [ -n "$SECRET_OPENCODE_API_KEY" ]; then
+              printf 'OPENAI_KEY=%s\n' "$SECRET_OPENCODE_API_KEY" >> "$GITHUB_ENV"
+              printf 'OPENAI__KEY=%s\n' "$SECRET_OPENCODE_API_KEY" >> "$GITHUB_ENV"
+            elif [ -n "$SECRET_OPENAI_API_KEY" ]; then
+              printf 'OPENAI_KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
+              printf 'OPENAI__KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
+            fi
+          elif [ -n "$SECRET_OPENCODE_API_KEY" ] && [ -z "$SECRET_OPENAI_API_KEY" ]; then
+            printf 'OPENAI__API_BASE=%s\n' "https://opencode.ai/inference/openai/v1" >> "$GITHUB_ENV"
+            printf 'OPENAI_KEY=%s\n' "$SECRET_OPENCODE_API_KEY" >> "$GITHUB_ENV"
+            printf 'OPENAI__KEY=%s\n' "$SECRET_OPENCODE_API_KEY" >> "$GITHUB_ENV"
+          elif [ -n "$SECRET_OPENAI_API_KEY" ]; then
+            printf 'OPENAI_KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
+            printf 'OPENAI__KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
+          fi
+
+          if [ -n "$INPUT_MAX_TOKENS" ]; then
+            printf 'CONFIG__CUSTOM_MODEL_MAX_TOKENS=%s\n' "$INPUT_MAX_TOKENS" >> "$GITHUB_ENV"
+          fi
+
+          if [ "$INPUT_USE_GLOBAL_SETTINGS" = "true" ] && [ -n "$INPUT_GLOBAL_SETTINGS_REPO" ]; then
+            printf 'CONFIG__USE_GLOBAL_SETTINGS_FILE=true\n' >> "$GITHUB_ENV"
+            printf 'CONFIG__GLOBAL_SETTINGS_REPO=%s\n' "$INPUT_GLOBAL_SETTINGS_REPO" >> "$GITHUB_ENV"
+          else
+            printf 'CONFIG__USE_GLOBAL_SETTINGS_FILE=false\n' >> "$GITHUB_ENV"
+          fi
+
+      - name: Run PR-Agent
+        uses: qodo-ai/pr-agent@main
+        env:
+          # GitHub App token so comments and suggestions appear under the bot identity
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+          # LLM model (LiteLLM)
+          CONFIG__MODEL: ${{ inputs.model }}
+
+          # Other LLM providers (Dynaconf / PR-Agent)
+          # OPENAI_KEY, OPENAI__KEY, OPENAI__API_BASE, and CONFIG__CUSTOM_MODEL_MAX_TOKENS
+          # are set in the previous step to avoid empty strings and prioritize OpenCode.
+          ANTHROPIC__KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_AI_STUDIO__GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+          # CodeRabbit-style review settings
+          PR_REVIEWER__REQUIRE_SECURITY_REVIEW: "true"
+          PR_CODE_SUGGESTIONS__NUM_CODE_SUGGESTIONS: "5"
+          PR_DESCRIPTION__GENERATE_AI_TITLE: "false"
