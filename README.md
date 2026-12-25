@@ -41,7 +41,8 @@ Configure these under **Organization Settings > Secrets and variables > Actions 
 | :--- | :---: | :--- |
 | `APP_ID` | Yes | Numeric ID of the GitHub App |
 | `APP_PRIVATE_KEY` | Yes | Full contents of the GitHub App private key (`.pem`) |
-| `OPENCODE_API_KEY` | Conditional | OpenCode Console/Go API key (`oc_sk_...`) — automatically routed to the OpenAI-compatible endpoint |
+| `OPENCODE_CLIENT_ID` | Conditional | OpenCode OAuth client ID for OIDC token exchange (no static key needed) |
+| `OPENCODE_API_KEY` | Conditional | OpenCode Console/Go API key (`oc_sk_...`) — alternative to `OPENCODE_CLIENT_ID` |
 | `OPENAI_API_KEY` | Conditional | OpenAI API key (if using OpenAI directly) |
 | `ANTHROPIC_API_KEY` | Conditional | Anthropic API key (if using `anthropic/...` models) |
 | `GEMINI_API_KEY` | Conditional | Google AI Studio API key (if using `gemini/...` models) |
@@ -72,11 +73,11 @@ mkdir -p .github/workflows
 cp templates/pr-agent-caller.yml /path/to/target-repo/.github/workflows/pr-agent.yml
 ```
 
-### Using OpenCode (Console or Go)
+### Using OpenCode (Go / Console)
 
-With `OPENCODE_API_KEY` set as an organization secret, the reusable workflow automatically configures PR-Agent to use the OpenCode Console OpenAI-compatible endpoint (`https://opencode.ai/inference/openai/v1`) whenever `OPENAI_API_KEY` and `api_base` are not set.
+By default, the reusable workflow and global `.pr_agent.toml` use **`openai/deepseek-v4.1-flash`** via the **OpenCode Go** endpoint (`https://opencode.ai/inference/go/openai/v1`) with `custom_model_max_tokens = "128000"`. No `with:` override is required in caller repositories.
 
-In each repository's `.github/workflows/pr-agent.yml`, uncomment the `with:` block and set a valid `model`:
+To override the model or switch to OpenCode Console for a specific repository:
 
 - **Console model catalog:** `https://opencode.ai/inference/v1/models`
 - **Go model catalog:** `https://opencode.ai/inference/go/v1/models`
@@ -85,7 +86,7 @@ In each repository's `.github/workflows/pr-agent.yml`, uncomment the `with:` blo
     uses: orih-labs/workflows/.github/workflows/pr-agent.yml@main
     with:
       model: "openai/<opencode-model-id>"
-      api_base: "https://opencode.ai/inference/openai/v1" # Console (or https://opencode.ai/inference/go/openai/v1 for Go)
+      api_base: "https://opencode.ai/inference/openai/v1" # Console (default is OpenCode Go)
       custom_model_max_tokens: "128000" # adjust to match the selected model's context window
     secrets: inherit
 ```
@@ -93,7 +94,8 @@ In each repository's `.github/workflows/pr-agent.yml`, uncomment the `with:` blo
 > **OpenCode notes:**
 > - The `openai/` prefix in `model` is required by LiteLLM/PR-Agent to route requests through an OpenAI-compatible endpoint (followed by the exact model ID from the OpenCode catalog).
 > - Set `custom_model_max_tokens` when the model ID is not present in LiteLLM/PR-Agent's built-in token limit table.
-> - If you use **OpenCode Go** and your endpoint enforces the `x-opencode-session` session header per request, PR-Agent/LiteLLM will need a proxy or custom header injection; **OpenCode Console** (`https://opencode.ai/inference/openai/v1`) works directly with `OPENCODE_API_KEY`.
+> - If you use **OpenCode Go** (`https://opencode.ai/inference/go/openai/v1`), the reusable workflow automatically sends a stable per-PR `x-opencode-session` header via `LITELLM__EXTRA_HEADERS`.
+> - Both static `OPENCODE_API_KEY` and short-lived OIDC token exchange (`OPENCODE_CLIENT_ID`) are supported.
 
 ### Using Another Provider Directly (Optional)
 
@@ -160,10 +162,11 @@ The `.github/workflows/pr-agent.yml` workflow sets the following environment var
 | Variable | Value | Purpose |
 | :--- | :--- | :--- |
 | `GITHUB_TOKEN` | GitHub App token | Posts comments and suggestions as the bot |
-| `CONFIG__MODEL` | `inputs.model` (default `openai/gpt-4o`) | Selects the LLM model |
-| `OPENAI__API_BASE` | `inputs.api_base` (or `https://opencode.ai/inference/openai/v1` when only `OPENCODE_API_KEY` is set) | Routes OpenAI-compatible requests to OpenCode |
-| `OPENAI_KEY` / `OPENAI__KEY` | `secrets.OPENCODE_API_KEY` or `secrets.OPENAI_API_KEY` | API key used for OpenCode or OpenAI |
-| `CONFIG__CUSTOM_MODEL_MAX_TOKENS` | `inputs.custom_model_max_tokens` (when provided) | Context window size for custom models |
+| `CONFIG__MODEL` | `inputs.model` (default `openai/deepseek-v4.1-flash`) | Selects the LLM model |
+| `OPENAI__API_BASE` | `inputs.api_base` (default `https://opencode.ai/inference/go/openai/v1`) | Routes OpenAI-compatible requests to OpenCode Go |
+| `OPENAI_KEY` / `OPENAI__KEY` | `secrets.OPENCODE_API_KEY`, OIDC token from `secrets.OPENCODE_CLIENT_ID`, or `secrets.OPENAI_API_KEY` | API key used for OpenCode or OpenAI |
+| `LITELLM__EXTRA_HEADERS` | `{"x-opencode-session":"ses_<repo_id>_<pr_number>"}` (OpenCode Go only) | Required session header for OpenCode Go chat requests |
+| `CONFIG__CUSTOM_MODEL_MAX_TOKENS` | `inputs.custom_model_max_tokens` (default `"128000"`) | Context window size for custom models |
 | `CONFIG__USE_GLOBAL_SETTINGS_FILE` | `inputs.use_global_settings_file` (default `"true"`) | Enables loading the org-wide `.pr_agent.toml` |
 | `CONFIG__GLOBAL_SETTINGS_REPO` | `inputs.global_settings_repo` (default `"workflows"`) | Repository holding the org-wide `.pr_agent.toml` |
 | `ANTHROPIC__KEY` | `secrets.ANTHROPIC_API_KEY` | Anthropic API key |

@@ -4,20 +4,20 @@ on:
   workflow_call:
     inputs:
       model:
-        description: "LLM model in LiteLLM format (e.g., openai/<opencode-model-id>, openai/gpt-4o, anthropic/claude-3-5-sonnet-20241022, gemini/gemini-2.0-flash)"
+        description: "LLM model in LiteLLM format (default: openai/deepseek-v4.1-flash via OpenCode Go)"
         required: false
         type: string
-        default: "openai/gpt-4o"
+        default: "openai/deepseek-v4.1-flash"
       api_base:
-        description: "OpenAI-compatible base URL (e.g., https://opencode.ai/inference/openai/v1 for OpenCode Console or https://opencode.ai/inference/go/openai/v1 for OpenCode Go)"
+        description: "OpenAI-compatible base URL (default: OpenCode Go endpoint)"
         required: false
         type: string
-        default: ""
+        default: "https://opencode.ai/inference/go/openai/v1"
       custom_model_max_tokens:
-        description: "Context token limit for custom/OpenCode models (e.g., 128000). Leave empty to use PR-Agent's default."
+        description: "Context token limit for custom/OpenCode models (default: 128000)"
         required: false
         type: string
-        default: ""
+        default: "128000"
       use_global_settings_file:
         description: "Load the organization-wide .pr_agent.toml from global_settings_repo"
         required: false
@@ -35,6 +35,9 @@ on:
       APP_PRIVATE_KEY:
         description: "GitHub App private key (PEM)"
         required: true
+      OPENCODE_CLIENT_ID:
+        description: "OpenCode OAuth client ID for OIDC token exchange (alternative to OPENCODE_API_KEY)"
+        required: false
       OPENCODE_API_KEY:
         description: "OpenCode Console/Go API key (OpenAI-compatible endpoint)"
         required: false
@@ -56,6 +59,7 @@ jobs:
       issues: write
       pull-requests: write
       contents: write
+      id-token: write
 
     steps:
       - name: Generate GitHub App token
@@ -74,25 +78,59 @@ jobs:
           INPUT_MAX_TOKENS: ${{ inputs.custom_model_max_tokens }}
           INPUT_USE_GLOBAL_SETTINGS: ${{ inputs.use_global_settings_file }}
           INPUT_GLOBAL_SETTINGS_REPO: ${{ inputs.global_settings_repo }}
+          SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
           SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           SECRET_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          REPO_ID: ${{ github.repository_id }}
+          PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || github.run_id }}
         run: |
-          if [ -n "$INPUT_API_BASE" ]; then
+          set -euo pipefail
+
+          # Exchange GitHub OIDC token for a short-lived OpenCode API key when OPENCODE_CLIENT_ID is set
+          OPENCODE_TOKEN="$SECRET_OPENCODE_API_KEY"
+          if [ -z "$OPENCODE_TOKEN" ] && [ -n "$SECRET_OPENCODE_CLIENT_ID" ]; then
+            oidc=$(curl -sSf --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://opencode.ai/console" | jq -r .value)
+            OPENCODE_TOKEN=$(curl -sSf https://opencode.ai/console/auth/oauth/token \
+              -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+              -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+              -d client_id="$SECRET_OPENCODE_CLIENT_ID" \
+              -d subject_token="$oidc" | jq -r .access_token)
+            if [ -z "$OPENCODE_TOKEN" ] || [ "$OPENCODE_TOKEN" = "null" ]; then
+              echo "::error::Failed to exchange OIDC token for OpenCode access token"
+              exit 1
+            fi
+            echo "::add-mask::$OPENCODE_TOKEN"
+          fi
+
+          RESOLVED_API_BASE="$INPUT_API_BASE"
+          if [ -n "$SECRET_OPENAI_API_KEY" ] && [ -z "$OPENCODE_TOKEN" ]; then
+            if [ -n "$INPUT_API_BASE" ] && [[ "$INPUT_API_BASE" != *"opencode.ai/"* ]]; then
+              printf 'OPENAI__API_BASE=%s\n' "$INPUT_API_BASE" >> "$GITHUB_ENV"
+            fi
+            printf 'OPENAI_KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
+            printf 'OPENAI__KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
+            RESOLVED_API_BASE=""
+          elif [ -n "$INPUT_API_BASE" ]; then
             printf 'OPENAI__API_BASE=%s\n' "$INPUT_API_BASE" >> "$GITHUB_ENV"
-            if [ -n "$SECRET_OPENCODE_API_KEY" ]; then
-              printf 'OPENAI_KEY=%s\n' "$SECRET_OPENCODE_API_KEY" >> "$GITHUB_ENV"
-              printf 'OPENAI__KEY=%s\n' "$SECRET_OPENCODE_API_KEY" >> "$GITHUB_ENV"
+            if [ -n "$OPENCODE_TOKEN" ]; then
+              printf 'OPENAI_KEY=%s\n' "$OPENCODE_TOKEN" >> "$GITHUB_ENV"
+              printf 'OPENAI__KEY=%s\n' "$OPENCODE_TOKEN" >> "$GITHUB_ENV"
             elif [ -n "$SECRET_OPENAI_API_KEY" ]; then
               printf 'OPENAI_KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
               printf 'OPENAI__KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
             fi
-          elif [ -n "$SECRET_OPENCODE_API_KEY" ] && [ -z "$SECRET_OPENAI_API_KEY" ]; then
-            printf 'OPENAI__API_BASE=%s\n' "https://opencode.ai/inference/openai/v1" >> "$GITHUB_ENV"
-            printf 'OPENAI_KEY=%s\n' "$SECRET_OPENCODE_API_KEY" >> "$GITHUB_ENV"
-            printf 'OPENAI__KEY=%s\n' "$SECRET_OPENCODE_API_KEY" >> "$GITHUB_ENV"
-          elif [ -n "$SECRET_OPENAI_API_KEY" ]; then
-            printf 'OPENAI_KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
-            printf 'OPENAI__KEY=%s\n' "$SECRET_OPENAI_API_KEY" >> "$GITHUB_ENV"
+          elif [ -n "$OPENCODE_TOKEN" ]; then
+            RESOLVED_API_BASE="https://opencode.ai/inference/go/openai/v1"
+            printf 'OPENAI__API_BASE=%s\n' "$RESOLVED_API_BASE" >> "$GITHUB_ENV"
+            printf 'OPENAI_KEY=%s\n' "$OPENCODE_TOKEN" >> "$GITHUB_ENV"
+            printf 'OPENAI__KEY=%s\n' "$OPENCODE_TOKEN" >> "$GITHUB_ENV"
+          fi
+
+          # OpenCode Go requires a stable x-opencode-session header per conversation
+          if [[ "$RESOLVED_API_BASE" == *"opencode.ai/inference/go/"* ]] || [[ "$RESOLVED_API_BASE" == *"opencode.ai/zen/go/"* ]]; then
+            session_id="ses_${REPO_ID}_${PR_NUMBER}"
+            printf 'LITELLM__EXTRA_HEADERS={"x-opencode-session":"%s"}\n' "$session_id" >> "$GITHUB_ENV"
           fi
 
           if [ -n "$INPUT_MAX_TOKENS" ]; then

@@ -26,13 +26,12 @@ jobs:
       issues: write
       pull-requests: write
       contents: write
+      id-token: write
     uses: orih-labs/workflows/.github/workflows/pr-agent.yml@main
-    # OpenCode Console (pay-as-you-go / Zen) or OpenCode Go configuration:
-    # Uncomment and specify a valid model ID from:
-    #   Console: https://opencode.ai/inference/v1/models
-    #   Go:      https://opencode.ai/inference/go/v1/models
+    # Defaults to openai/deepseek-v4.1-flash via OpenCode Go (128000 tokens).
+    # Optional override:
     # with:
     #   model: "openai/<opencode-model-id>"
-    #   api_base: "https://opencode.ai/inference/openai/v1" # or https://opencode.ai/inference/go/openai/v1 for Go
+    #   api_base: "https://opencode.ai/inference/openai/v1"
     #   custom_model_max_tokens: "128000"
     secrets: inherit
