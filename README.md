@@ -75,7 +75,7 @@ cp templates/pr-agent-caller.yml /path/to/target-repo/.github/workflows/pr-agent
 
 ### Using OpenCode (Go / Console)
 
-By default, the reusable workflow and global `.pr_agent.toml` use **`openai/deepseek-v4.1-flash`** via the **OpenCode Go** endpoint (`https://opencode.ai/inference/go/openai/v1`) with `custom_model_max_tokens = "128000"`. No `with:` override is required in caller repositories.
+By default, the reusable workflow and global `.pr_agent.toml` use **`openai/deepseek-v4.1-flash-1214`** via the **OpenCode Go** endpoint (`https://opencode.ai/inference/go/openai/v1`) with `custom_model_max_tokens = "128000"`. No `with:` override is required in caller repositories.
 
 To override the model or switch to OpenCode Console for a specific repository:
 
@@ -162,7 +162,7 @@ The `.github/workflows/pr-agent.yml` workflow sets the following environment var
 | Variable | Value | Purpose |
 | :--- | :--- | :--- |
 | `GITHUB_TOKEN` | GitHub App token | Posts comments and suggestions as the bot |
-| `CONFIG__MODEL` | `inputs.model` (default `openai/deepseek-v4.1-flash`) | Selects the LLM model |
+| `CONFIG__MODEL` | `inputs.model` (default `openai/deepseek-v4.1-flash-1214`) | Selects the LLM model |
 | `CONFIG__AI_TIMEOUT` | `inputs.ai_timeout` (default `"300"`) | Timeout in seconds per LLM request |
 | `CONFIG__FALLBACK_MODELS` | `inputs.fallback_models` (default `"[]"`) | Fallback model list (empty prevents silent switching, e.g., to `gpt-6-luna`) |
 | `CONFIG__ENABLE_CUSTOM_LABELS` | `"true"` | Enables custom PR labels at host level |
