@@ -22,8 +22,7 @@ It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
 │   └── global-rule.json             # Global OpenCodeReview rules (auto-merged)
 ├── templates/
 │   ├── ocr-caller.yml               # Caller template for OpenCodeReview
-│   ├── learn-coderabbit-caller.yml  # Caller template for CodeRabbit learning loop
-│   └── .coderabbit.yaml             # Recommended CodeRabbit config (auto_review off)
+│   └── learn-coderabbit-caller.yml  # Caller template for CodeRabbit learning loop
 └── README.md
 ```
 
@@ -62,13 +61,20 @@ Configure these under **Organization Settings > Secrets and variables > Actions 
 
 ## 3. Enabling OpenCodeReview + CodeRabbit + Learn Loop
 
-Copy these three templates into the target repository:
+Copy these two templates into the target repository:
 
 ```bash
 cp templates/ocr-caller.yml /path/to/target-repo/.github/workflows/open-code-review.yml
 cp templates/learn-coderabbit-caller.yml /path/to/target-repo/.github/workflows/learn-from-coderabbit.yml
-cp templates/.coderabbit.yaml /path/to/target-repo/.coderabbit.yaml
 ```
+
+### CodeRabbit Configuration (Web Dashboard)
+
+CodeRabbit does not support loading `.coderabbit.yaml` from a separate central repository, so manage it centrally in the **CodeRabbit organization dashboard** (`https://app.coderabbit.ai` → **Settings > Reviews**) with **no per-repo `.coderabbit.yaml` file**:
+
+- **`auto_review.enabled`**: `false` *(lets OpenCodeReview run first)*
+- **`auto_approvals.enabled`**: `true` *(allows `@coderabbitai approve` / `@coderabbitai resolve`)*
+- **`auto_approvals.allow_author_approval`**: `true` *(allows PR authors to request approval on their own PRs)*
 
 > **Note for repos with `sha_pinning_required: true`:** replace `@main` in the caller workflows' `uses:` lines with the full 40-character commit SHA of `orih-labs/workflows`. All actions inside the reusable workflows are already pinned to full commit SHAs.
 
