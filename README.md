@@ -163,6 +163,9 @@ The `.github/workflows/pr-agent.yml` workflow sets the following environment var
 | :--- | :--- | :--- |
 | `GITHUB_TOKEN` | GitHub App token | Posts comments and suggestions as the bot |
 | `CONFIG__MODEL` | `inputs.model` (default `openai/deepseek-v4.1-flash`) | Selects the LLM model |
+| `CONFIG__AI_TIMEOUT` | `inputs.ai_timeout` (default `"300"`) | Timeout in seconds per LLM request |
+| `CONFIG__FALLBACK_MODELS` | `inputs.fallback_models` (default `"[]"`) | Fallback model list (empty prevents silent switching, e.g., to `gpt-6-luna`) |
+| `CONFIG__ENABLE_CUSTOM_LABELS` | `"true"` | Enables custom PR labels at host level |
 | `OPENAI__API_BASE` | `inputs.api_base` (default `https://opencode.ai/inference/go/openai/v1`) | Routes OpenAI-compatible requests to OpenCode Go |
 | `OPENAI_KEY` / `OPENAI__KEY` | `secrets.OPENCODE_API_KEY`, OIDC token from `secrets.OPENCODE_CLIENT_ID`, or `secrets.OPENAI_API_KEY` | API key used for OpenCode or OpenAI |
 | `LITELLM__EXTRA_HEADERS` | `{"x-opencode-session":"ses_<repo_id>_<pr_number>"}` (OpenCode Go only) | Required session header for OpenCode Go chat requests |

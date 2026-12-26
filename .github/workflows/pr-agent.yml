@@ -18,6 +18,16 @@ on:
         required: false
         type: string
         default: "128000"
+      ai_timeout:
+        description: "Timeout in seconds for LLM API calls (default: 300)"
+        required: false
+        type: string
+        default: "300"
+      fallback_models:
+        description: "JSON array of fallback models (default: [] to never silently switch away from the configured model)"
+        required: false
+        type: string
+        default: "[]"
       use_global_settings_file:
         description: "Load the organization-wide .pr_agent.toml from global_settings_repo"
         required: false
@@ -152,6 +162,9 @@ jobs:
 
           # LLM model (LiteLLM)
           CONFIG__MODEL: ${{ inputs.model }}
+          CONFIG__AI_TIMEOUT: ${{ inputs.ai_timeout }}
+          CONFIG__FALLBACK_MODELS: ${{ inputs.fallback_models }}
+          CONFIG__ENABLE_CUSTOM_LABELS: "true"
 
           # Other LLM providers (Dynaconf / PR-Agent)
           # OPENAI_KEY, OPENAI__KEY, OPENAI__API_BASE, and CONFIG__CUSTOM_MODEL_MAX_TOKENS
