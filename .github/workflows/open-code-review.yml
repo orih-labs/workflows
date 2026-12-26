@@ -1,0 +1,220 @@
+name: OpenCodeReview (Reusable Workflow)
+
+on:
+  workflow_call:
+    inputs:
+      llm_url:
+        description: "OpenAI-compatible LLM endpoint URL (default: OpenCode Go)"
+        required: false
+        type: string
+        default: "https://opencode.ai/inference/go/openai/v1"
+      llm_model:
+        description: "Model ID for OpenCodeReview (default: deepseek-v4.1-flash)"
+        required: false
+        type: string
+        default: "deepseek-v4.1-flash"
+      llm_protocol:
+        description: "LLM protocol: openai, openai-responses, or anthropic"
+        required: false
+        type: string
+        default: "openai"
+      llm_timeout:
+        description: "LLM request timeout in seconds"
+        required: false
+        type: string
+        default: "300"
+      llm_extra_body:
+        description: "Extra JSON body merged into LLM requests (default disables thinking for lower latency)"
+        required: false
+        type: string
+        default: '{"thinking": {"type": "disabled"}}'
+      language:
+        description: "Review output language"
+        required: false
+        type: string
+        default: "English"
+      effort:
+        description: "Review effort preset (low, medium, high). Empty uses OCR default."
+        required: false
+        type: string
+        default: ""
+      ocr_rules_path:
+        description: "Path to repository-level OCR custom rules JSON (used only if the file exists)"
+        required: false
+        type: string
+        default: ".opencodereview/rule.json"
+      ocr_version:
+        description: "npm version spec for @alibaba-group/open-code-review"
+        required: false
+        type: string
+        default: "latest"
+      trigger_coderabbit_when_clean:
+        description: "When OCR finishes with 0 findings, trigger @coderabbitai review (or post a manual trigger reminder)"
+        required: false
+        type: string
+        default: "true"
+      coderabbit_command:
+        description: "Comment posted to trigger CodeRabbit when OCR is clean"
+        required: false
+        type: string
+        default: "@coderabbitai review"
+    secrets:
+      APP_ID:
+        description: "GitHub App ID used to post OCR reviews under the bot identity"
+        required: true
+      APP_PRIVATE_KEY:
+        description: "GitHub App private key (PEM)"
+        required: true
+      OPENCODE_CLIENT_ID:
+        description: "OpenCode OAuth client ID for OIDC token exchange (preferred over static key)"
+        required: false
+      OPENCODE_API_KEY:
+        description: "Static OpenCode API key (optional alternative to OPENCODE_CLIENT_ID)"
+        required: false
+      CODERABBIT_TRIGGER_TOKEN:
+        description: "Optional human PAT used to post @coderabbitai review so CodeRabbit does not ignore it as a bot comment"
+        required: false
+
+jobs:
+  open-code-review:
+    name: Run OpenCodeReview
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      id-token: write
+
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve PR context, OCR rules, and OpenCode credentials
+        id: ctx
+        shell: bash
+        env:
+          INPUT_LLM_URL: ${{ inputs.llm_url }}
+          INPUT_RULES_PATH: ${{ inputs.ocr_rules_path }}
+          SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+          SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          REPO_ID: ${{ github.repository_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || '' }}
+        run: |
+          set -euo pipefail
+
+          # Exchange GitHub OIDC token for a short-lived OpenCode API key when OPENCODE_CLIENT_ID is set
+          OPENCODE_TOKEN="$SECRET_OPENCODE_API_KEY"
+          if [ -z "$OPENCODE_TOKEN" ] && [ -n "$SECRET_OPENCODE_CLIENT_ID" ]; then
+            oidc=$(curl -sSf --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://opencode.ai/console" | jq -r .value)
+            OPENCODE_TOKEN=$(curl -sSf https://opencode.ai/console/auth/oauth/token \
+              -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+              -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+              -d client_id="$SECRET_OPENCODE_CLIENT_ID" \
+              -d subject_token="$oidc" | jq -r .access_token)
+            if [ -z "$OPENCODE_TOKEN" ] || [ "$OPENCODE_TOKEN" = "null" ]; then
+              echo "::error::Failed to exchange OIDC token for OpenCode access token"
+              exit 1
+            fi
+          fi
+          if [ -z "$OPENCODE_TOKEN" ]; then
+            echo "::error::Neither OPENCODE_API_KEY nor OPENCODE_CLIENT_ID is set"
+            exit 1
+          fi
+          echo "::add-mask::$OPENCODE_TOKEN"
+          printf 'OPENCODE_AUTH_TOKEN=%s\n' "$OPENCODE_TOKEN" >> "$GITHUB_ENV"
+
+          # OpenCode Go requires a stable x-opencode-session header per PR conversation
+          extra_headers=""
+          if [[ "$INPUT_LLM_URL" == *"opencode.ai/inference/go/"* ]] || [[ "$INPUT_LLM_URL" == *"opencode.ai/zen/go/"* ]]; then
+            extra_headers="x-opencode-session=ses_${REPO_ID}_${PR_NUMBER:-${GITHUB_RUN_ID}}"
+          fi
+          echo "extra_headers=${extra_headers}" >> "$GITHUB_OUTPUT"
+
+          # Pass custom rules JSON only when present in the target repository
+          rules_file=""
+          if [ -n "$INPUT_RULES_PATH" ] && [ -f "$INPUT_RULES_PATH" ]; then
+            rules_file="$INPUT_RULES_PATH"
+          fi
+          echo "rules_file=${rules_file}" >> "$GITHUB_OUTPUT"
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Run OpenCodeReview
+        id: ocr
+        uses: alibaba/open-code-review@428089487c36fb6a6212076958ef53b389d25ff9 # main
+        with:
+          llm_url: ${{ inputs.llm_url }}
+          llm_auth_token: ${{ env.OPENCODE_AUTH_TOKEN }}
+          llm_model: ${{ inputs.llm_model }}
+          llm_protocol: ${{ inputs.llm_protocol }}
+          llm_use_anthropic: ${{ inputs.llm_protocol == 'anthropic' && 'true' || 'false' }}
+          llm_extra_headers: ${{ steps.ctx.outputs.extra_headers }}
+          llm_extra_body: ${{ inputs.llm_extra_body }}
+          llm_timeout: ${{ inputs.llm_timeout }}
+          language: ${{ inputs.language }}
+          effort: ${{ inputs.effort }}
+          rule: ${{ steps.ctx.outputs.rules_file }}
+          ocr_version: ${{ inputs.ocr_version }}
+          github_token: ${{ steps.app-token.outputs.token }}
+          pr_number: ${{ steps.ctx.outputs.pr_number }}
+          sticky_summary: "true"
+          incremental: "true"
+          checkpoint_range: "true"
+          resolve_outdated: "true"
+
+      - name: Trigger CodeRabbit when OCR is clean
+        if: >-
+          success() &&
+          inputs.trigger_coderabbit_when_clean == 'true' &&
+          steps.ocr.outputs.comments_total == '0' &&
+          steps.ctx.outputs.pr_number != ''
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+          CODERABBIT_COMMAND: ${{ inputs.coderabbit_command }}
+          HAS_TRIGGER_PAT: ${{ secrets.CODERABBIT_TRIGGER_TOKEN != '' }}
+        with:
+          github-token: ${{ secrets.CODERABBIT_TRIGGER_TOKEN != '' && secrets.CODERABBIT_TRIGGER_TOKEN || steps.app-token.outputs.token }}
+          script: |
+            const prNumber = Number(process.env.PR_NUMBER);
+            const command = process.env.CODERABBIT_COMMAND;
+            const hasPat = process.env.HAS_TRIGGER_PAT === 'true';
+
+            const body = hasPat
+              ? command
+              : `OpenCodeReview completed with no new findings. Comment \`${command}\` to run the final CodeRabbit check.`;
+
+            // Avoid duplicate reminder/trigger comments on consecutive clean runs
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 10,
+            });
+            const last = comments[comments.length - 1];
+            if (last && last.body && last.body.trim() === body.trim()) {
+              core.info('Identical trigger/reminder comment already posted; skipping.');
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              body,
+            });
+            core.info(hasPat
+              ? `Triggered CodeRabbit on PR #${prNumber} with: ${command}`
+              : `Posted manual CodeRabbit trigger reminder on PR #${prNumber} (no CODERABBIT_TRIGGER_TOKEN configured).`);

@@ -1,0 +1,21 @@
+name: Learn from CodeRabbit
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+jobs:
+  learn:
+    name: Distill CodeRabbit Feedback
+    if: >-
+      github.event.review.user.login == 'coderabbitai[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.event.pull_request.head.ref, 'chore/learn-coderabbit-')
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    # Replace @main with a full 40-char commit SHA if the target repo enables sha_pinning_required.
+    uses: orih-labs/workflows/.github/workflows/learn-from-coderabbit.yml@main
+    secrets: inherit

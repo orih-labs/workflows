@@ -1,0 +1,13 @@
+# Place at the root of the target repository as `.coderabbit.yaml`.
+# Disables automatic CodeRabbit reviews on PR open/push so OpenCodeReview runs first.
+# Once OCR passes cleanly, trigger CodeRabbit with `@coderabbitai review`
+# (automatically if `CODERABBIT_TRIGGER_TOKEN` is set, or manually otherwise).
+language: "en-US"
+
+reviews:
+  auto_review:
+    enabled: false
+    drafts: false
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false

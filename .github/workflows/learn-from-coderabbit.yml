@@ -1,0 +1,358 @@
+name: Learn from CodeRabbit (Reusable Workflow)
+
+on:
+  workflow_call:
+    inputs:
+      llm_url:
+        description: "OpenAI-compatible LLM endpoint URL (default: OpenCode Go)"
+        required: false
+        type: string
+        default: "https://opencode.ai/inference/go/openai/v1"
+      llm_model:
+        description: "Model ID used to distill reusable rules (default: deepseek-v4.1-flash)"
+        required: false
+        type: string
+        default: "deepseek-v4.1-flash"
+      llm_timeout:
+        description: "LLM request timeout in seconds"
+        required: false
+        type: string
+        default: "180"
+      learnings_path:
+        description: "Markdown rules file read by OpenCode CLI (.agents/rules/*.md)"
+        required: false
+        type: string
+        default: ".agents/rules/review-learnings.md"
+      ocr_rules_path:
+        description: "JSON rules file read by OpenCodeReview"
+        required: false
+        type: string
+        default: ".opencodereview/rule.json"
+      pr_branch_prefix:
+        description: "Branch prefix for generated learning PRs (used to prevent self-trigger loops)"
+        required: false
+        type: string
+        default: "chore/learn-coderabbit-"
+    secrets:
+      APP_ID:
+        description: "GitHub App ID used to open learning PRs under the bot identity"
+        required: true
+      APP_PRIVATE_KEY:
+        description: "GitHub App private key (PEM)"
+        required: true
+      OPENCODE_CLIENT_ID:
+        description: "OpenCode OAuth client ID for OIDC token exchange (preferred over static key)"
+        required: false
+      OPENCODE_API_KEY:
+        description: "Static OpenCode API key (optional alternative to OPENCODE_CLIENT_ID)"
+        required: false
+
+jobs:
+  learn:
+    name: Distill Review Rules
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Resolve OpenCode credentials
+        shell: bash
+        env:
+          SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+          SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          OPENCODE_TOKEN="$SECRET_OPENCODE_API_KEY"
+          if [ -z "$OPENCODE_TOKEN" ] && [ -n "$SECRET_OPENCODE_CLIENT_ID" ]; then
+            oidc=$(curl -sSf --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://opencode.ai/console" | jq -r .value)
+            OPENCODE_TOKEN=$(curl -sSf https://opencode.ai/console/auth/oauth/token \
+              -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
+              -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
+              -d client_id="$SECRET_OPENCODE_CLIENT_ID" \
+              -d subject_token="$oidc" | jq -r .access_token)
+            if [ -z "$OPENCODE_TOKEN" ] || [ "$OPENCODE_TOKEN" = "null" ]; then
+              echo "::error::Failed to exchange OIDC token for OpenCode access token"
+              exit 1
+            fi
+          fi
+          if [ -z "$OPENCODE_TOKEN" ]; then
+            echo "::error::Neither OPENCODE_API_KEY nor OPENCODE_CLIENT_ID is set"
+            exit 1
+          fi
+          echo "::add-mask::$OPENCODE_TOKEN"
+          printf 'OPENCODE_AUTH_TOKEN=%s\n' "$OPENCODE_TOKEN" >> "$GITHUB_ENV"
+
+      - name: Distill CodeRabbit feedback into reusable rules PR
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          LLM_URL: ${{ inputs.llm_url }}
+          LLM_MODEL: ${{ inputs.llm_model }}
+          LLM_TIMEOUT_MS: ${{ inputs.llm_timeout }}
+          LEARNINGS_PATH: ${{ inputs.learnings_path }}
+          OCR_RULES_PATH: ${{ inputs.ocr_rules_path }}
+          PR_BRANCH_PREFIX: ${{ inputs.pr_branch_prefix }}
+          REPO_ID: ${{ github.repository_id }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const review = context.payload.review;
+            if (!pr || !review) {
+              core.info('Event does not contain pull_request and review payloads; skipping.');
+              return;
+            }
+
+            const branchPrefix = process.env.PR_BRANCH_PREFIX;
+            if (pr.head.ref.startsWith(branchPrefix)) {
+              core.info(`Skipping self-generated learning PR branch: ${pr.head.ref}`);
+              return;
+            }
+
+            const { data: repoInfo } = await github.rest.repos.get({ owner, repo });
+            const defaultBranch = repoInfo.default_branch;
+
+            // Fetch inline comments belonging to this CodeRabbit review
+            const reviewComments = await github.paginate(
+              github.rest.pulls.listReviewCommentsForReview,
+              { owner, repo, pull_number: pr.number, review_id: review.id, per_page: 100 }
+            );
+
+            const feedbackItems = [];
+            if (review.body && review.body.trim()) {
+              feedbackItems.push({ path: '(review summary)', line: null, body: review.body.trim().slice(0, 6000) });
+            }
+            for (const c of reviewComments) {
+              if (!c.body || !c.body.trim()) continue;
+              feedbackItems.push({
+                path: c.path,
+                line: c.line || c.original_line || null,
+                body: c.body.trim().slice(0, 2000),
+              });
+            }
+
+            if (feedbackItems.length === 0) {
+              core.info('No actionable feedback found in CodeRabbit review; skipping.');
+              return;
+            }
+
+            async function getRepoFile(filePath, ref) {
+              try {
+                const { data } = await github.rest.repos.getContent({ owner, repo, path: filePath, ref });
+                if (Array.isArray(data) || !data.content) return { exists: false, sha: null, text: '' };
+                return {
+                  exists: true,
+                  sha: data.sha,
+                  text: Buffer.from(data.content, 'base64').toString('utf8'),
+                };
+              } catch (err) {
+                if (err.status === 404) return { exists: false, sha: null, text: '' };
+                throw err;
+              }
+            }
+
+            const learningsPath = process.env.LEARNINGS_PATH;
+            const ocrRulesPath = process.env.OCR_RULES_PATH;
+            const learningsFile = await getRepoFile(learningsPath, defaultBranch);
+            const ocrRulesFile = await getRepoFile(ocrRulesPath, defaultBranch);
+
+            const systemPrompt = [
+              'You are a senior staff engineer maintaining code review rules for a repository.',
+              'Given CodeRabbit review feedback and the existing rules files, extract ONLY new, reusable, concrete engineering rules that will prevent similar issues in future PRs.',
+              'Discard PR-specific nitpicks, praise, summaries, duplicate rules already covered, and formatting-only comments handled by linters/formatters.',
+              'Write every rule in concise, imperative English.',
+              'Return strict JSON with this exact shape and no markdown fences:',
+              '{"rules":[{"path":"glob pattern like **/*.ts or apps/api/**","category":"security|correctness|testing|performance|architecture","rule":"Concise rule text"}]}',
+              'If nothing new and reusable should be added, return {"rules":[]}.',
+            ].join('\n');
+
+            const userPrompt = JSON.stringify({
+              pull_request: { number: pr.number, title: pr.title },
+              existing_learnings_md: learningsFile.text.slice(0, 12000),
+              existing_ocr_rules_json: ocrRulesFile.text.slice(0, 12000),
+              coderabbit_feedback: feedbackItems.slice(0, 40),
+            });
+
+            const llmUrl = process.env.LLM_URL.replace(/\/+$/, '');
+            const headers = {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${process.env.OPENCODE_AUTH_TOKEN}`,
+            };
+            if (llmUrl.includes('opencode.ai/inference/go/') || llmUrl.includes('opencode.ai/zen/go/')) {
+              headers['x-opencode-session'] = `ses_${process.env.REPO_ID}_learn_${pr.number}`;
+            }
+
+            const timeoutMs = Number(process.env.LLM_TIMEOUT_MS || '180') * 1000;
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+            let rawContent = '';
+            try {
+              const resp = await fetch(`${llmUrl}/chat/completions`, {
+                method: 'POST',
+                headers,
+                signal: controller.signal,
+                body: JSON.stringify({
+                  model: process.env.LLM_MODEL,
+                  temperature: 0.1,
+                  thinking: { type: 'disabled' },
+                  messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: userPrompt },
+                  ],
+                }),
+              });
+              if (!resp.ok) {
+                const errText = await resp.text();
+                throw new Error(`LLM request failed (${resp.status}): ${errText.slice(0, 500)}`);
+              }
+              const data = await resp.json();
+              rawContent = data.choices?.[0]?.message?.content || '';
+            } finally {
+              clearTimeout(timer);
+            }
+
+            const cleaned = rawContent
+              .replace(/^```(?:json)?\s*/i, '')
+              .replace(/\s*```$/i, '')
+              .trim();
+
+            let parsed;
+            try {
+              parsed = JSON.parse(cleaned);
+            } catch (err) {
+              core.warning(`Could not parse LLM response as JSON: ${cleaned.slice(0, 400)}`);
+              return;
+            }
+
+            const rules = Array.isArray(parsed.rules)
+              ? parsed.rules
+                  .filter((r) => r && typeof r.rule === 'string' && r.rule.trim().length > 0)
+                  .map((r) => ({
+                    path: typeof r.path === 'string' && r.path.trim() ? r.path.trim() : '**/*',
+                    category: typeof r.category === 'string' && r.category.trim() ? r.category.trim() : 'correctness',
+                    rule: r.rule.trim(),
+                  }))
+              : [];
+
+            if (rules.length === 0) {
+              core.info('No new reusable rules extracted from CodeRabbit review.');
+              return;
+            }
+
+            // Build updated .agents/rules/review-learnings.md
+            const header = [
+              '# Review Learnings',
+              '',
+              'Reusable engineering rules distilled from CodeRabbit reviews.',
+              'Read automatically by OpenCode CLI (via `opencode.jsonc`) and kept in sync with `.opencodereview/rule.json`.',
+              '',
+            ].join('\n');
+
+            let updatedLearnings = learningsFile.exists ? learningsFile.text.trimEnd() + '\n' : header;
+            const dateStr = new Date().toISOString().slice(0, 10);
+            updatedLearnings += `\n## Learned from PR #${pr.number} (${dateStr})\n\n`;
+            for (const r of rules) {
+              updatedLearnings += `- **[${r.category}]** (\`${r.path}\`) ${r.rule}\n`;
+            }
+
+            // Build updated .opencodereview/rule.json
+            let ocrConfig = { rules: [] };
+            if (ocrRulesFile.exists && ocrRulesFile.text.trim()) {
+              try {
+                const existing = JSON.parse(ocrRulesFile.text);
+                if (existing && Array.isArray(existing.rules)) {
+                  ocrConfig = existing;
+                }
+              } catch (err) {
+                throw new Error(`Existing ${ocrRulesPath} is not valid JSON: ${err.message}`);
+              }
+            }
+            for (const r of rules) {
+              ocrConfig.rules.push({
+                path: r.path,
+                rule: r.rule,
+                merge_system_rule: true,
+              });
+            }
+            const updatedOcrJson = JSON.stringify(ocrConfig, null, 2) + '\n';
+
+            // Create branch from default branch and commit both files via GitHub API
+            const { data: baseRef } = await github.rest.git.getRef({
+              owner,
+              repo,
+              ref: `heads/${defaultBranch}`,
+            });
+            const branchName = `${branchPrefix}pr-${pr.number}-${context.runId}`;
+            await github.rest.git.createRef({
+              owner,
+              repo,
+              ref: `refs/heads/${branchName}`,
+              sha: baseRef.object.sha,
+            });
+
+            const commitMsg = `chore(review): learn rules from coderabbit pr #${pr.number}`;
+            await github.rest.repos.createOrUpdateFileContents({
+              owner,
+              repo,
+              path: learningsPath,
+              message: commitMsg,
+              content: Buffer.from(updatedLearnings, 'utf8').toString('base64'),
+              branch: branchName,
+              ...(learningsFile.sha ? { sha: learningsFile.sha } : {}),
+            });
+
+            await github.rest.repos.createOrUpdateFileContents({
+              owner,
+              repo,
+              path: ocrRulesPath,
+              message: commitMsg,
+              content: Buffer.from(updatedOcrJson, 'utf8').toString('base64'),
+              branch: branchName,
+              ...(ocrRulesFile.sha ? { sha: ocrRulesFile.sha } : {}),
+            });
+
+            const ruleSummary = rules.map((r) => `- **[${r.category}]** (\`${r.path}\`) ${r.rule}`).join('\n');
+            const { data: learnPr } = await github.rest.pulls.create({
+              owner,
+              repo,
+              title: commitMsg,
+              head: branchName,
+              base: defaultBranch,
+              body: [
+                `## Summary`,
+                '',
+                `Automatically distilled **${rules.length}** new reusable review rule(s) from CodeRabbit's review on PR #${pr.number}.`,
+                '',
+                '## Learned rules',
+                '',
+                ruleSummary,
+                '',
+                '## Files updated',
+                '',
+                `- \`${learningsPath}\` (read by OpenCode CLI)`,
+                `- \`${ocrRulesPath}\` (read by OpenCodeReview)`,
+              ].join('\n'),
+            });
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: pr.number,
+              body: `Learned **${rules.length}** new review rule(s) from CodeRabbit feedback. Review and merge: ${learnPr.html_url}`,
+            });
+            core.info(`Opened learning PR: ${learnPr.html_url}`);
