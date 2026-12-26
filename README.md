@@ -6,7 +6,7 @@ It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
 
 - **`open-code-review.yml`** (`alibaba/open-code-review`): incremental, sticky-summary, auto-resolving PR reviewer tuned for **OpenCode Go (`deepseek-v4.1-flash`)** with `thinking: disabled` and `x-opencode-session`.
 - **CodeRabbit clean gate**: once OCR finishes with zero findings, automatically posts `@coderabbitai review` (using optional human PAT `CODERABBIT_TRIGGER_TOKEN`) or posts a manual trigger reminder.
-- **`learn-from-coderabbit.yml`**: listens for `coderabbitai[bot]` reviews, distills new reusable rules with `deepseek-v4.1-flash`, and opens a PR updating **both** `.agents/rules/review-learnings.md` (read by OpenCode CLI via `opencode.jsonc`) and `.opencodereview/rule.json` (read by OpenCodeReview on future PRs).
+- **`learn-from-coderabbit.yml`**: listens for `coderabbitai[bot]` reviews across any org repository, distills new reusable rules with `deepseek-v4.1-flash`, and opens a PR in **`orih-labs/workflows`** updating [`rules/global-learnings.md`](rules/global-learnings.md) and [`rules/global-rule.json`](rules/global-rule.json) — which `open-code-review.yml` merges automatically on every future PR across the organization.
 
 ---
 
@@ -16,7 +16,10 @@ It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
 .
 ├── .github/workflows/
 │   ├── open-code-review.yml         # Reusable OCR workflow + CodeRabbit clean gate
-│   └── learn-from-coderabbit.yml    # Reusable Hermes-style learning loop (PR-based)
+│   └── learn-from-coderabbit.yml    # Reusable Hermes-style global learning loop
+├── rules/
+│   ├── global-learnings.md          # Human-readable global rules log
+│   └── global-rule.json             # Global OpenCodeReview rules (auto-merged)
 ├── templates/
 │   ├── ocr-caller.yml               # Caller template for OpenCodeReview
 │   ├── learn-coderabbit-caller.yml  # Caller template for CodeRabbit learning loop
@@ -37,7 +40,7 @@ When creating (or updating) the organization's GitHub App, configure under **Per
 | **Issues** | `Read and write` |
 | **Metadata** | `Read-only` *(required by default)* |
 
-> No **Webhook** or external server is needed — install the App on the target repositories (or organization-wide).
+> No **Webhook** or external server is needed — install the App on the target repositories **and on `orih-labs/workflows`** (or organization-wide) so the token can read global rules and open global learning PRs.
 
 ---
 
@@ -79,9 +82,9 @@ PR opened / updated (non-draft, non-bot)
                               or posts a reminder to trigger CodeRabbit manually
                                 └─ CodeRabbit posts review (coderabbitai[bot])
                                      └─ learn-from-coderabbit.yml extracts new reusable rules
-                                          └─ Opens PR updating:
-                                               • .agents/rules/review-learnings.md (OpenCode CLI)
-                                               • .opencodereview/rule.json         (OpenCodeReview)
+                                          └─ Opens PR in orih-labs/workflows updating:
+                                               • rules/global-learnings.md (org-wide log)
+                                               • rules/global-rule.json    (merged by OCR on every org repo)
 ```
 
 ### Loop-Safety & Security Guards

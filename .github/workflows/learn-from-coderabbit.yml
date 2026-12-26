@@ -18,16 +18,21 @@ on:
         required: false
         type: string
         default: "180"
+      target_repo:
+        description: "Central repository in the same org where global learned rules PRs are opened"
+        required: false
+        type: string
+        default: "workflows"
       learnings_path:
-        description: "Markdown rules file read by OpenCode CLI (.agents/rules/*.md)"
+        description: "Global Markdown rules log inside target_repo"
         required: false
         type: string
-        default: ".agents/rules/review-learnings.md"
+        default: "rules/global-learnings.md"
       ocr_rules_path:
-        description: "JSON rules file read by OpenCodeReview"
+        description: "Global JSON rules file inside target_repo read by OpenCodeReview"
         required: false
         type: string
-        default: ".opencodereview/rule.json"
+        default: "rules/global-rule.json"
       pr_branch_prefix:
         description: "Branch prefix for generated learning PRs (used to prevent self-trigger loops)"
         required: false
@@ -35,7 +40,7 @@ on:
         default: "chore/learn-coderabbit-"
     secrets:
       APP_ID:
-        description: "GitHub App ID used to open learning PRs under the bot identity"
+        description: "GitHub App ID used to open global learning PRs under the bot identity"
         required: true
       APP_PRIVATE_KEY:
         description: "GitHub App private key (PEM)"
@@ -49,7 +54,7 @@ on:
 
 jobs:
   learn:
-    name: Distill Review Rules
+    name: Distill Global Review Rules
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -65,7 +70,7 @@ jobs:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          repositories: ${{ (inputs.target_repo != '' && inputs.target_repo != github.event.repository.name) && format('{0},{1}', github.event.repository.name, inputs.target_repo) || github.event.repository.name }}
 
       - name: Resolve OpenCode credentials
         shell: bash
@@ -96,12 +101,13 @@ jobs:
           echo "::add-mask::$OPENCODE_TOKEN"
           printf 'OPENCODE_AUTH_TOKEN=%s\n' "$OPENCODE_TOKEN" >> "$GITHUB_ENV"
 
-      - name: Distill CodeRabbit feedback into reusable rules PR
+      - name: Distill CodeRabbit feedback into global rules PR
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           LLM_URL: ${{ inputs.llm_url }}
           LLM_MODEL: ${{ inputs.llm_model }}
           LLM_TIMEOUT_MS: ${{ inputs.llm_timeout }}
+          TARGET_REPO: ${{ inputs.target_repo }}
           LEARNINGS_PATH: ${{ inputs.learnings_path }}
           OCR_RULES_PATH: ${{ inputs.ocr_rules_path }}
           PR_BRANCH_PREFIX: ${{ inputs.pr_branch_prefix }}
@@ -109,7 +115,8 @@ jobs:
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
-            const { owner, repo } = context.repo;
+            const { owner, repo: sourceRepo } = context.repo;
+            const targetRepo = process.env.TARGET_REPO || sourceRepo;
             const pr = context.payload.pull_request;
             const review = context.payload.review;
             if (!pr || !review) {
@@ -123,13 +130,10 @@ jobs:
               return;
             }
 
-            const { data: repoInfo } = await github.rest.repos.get({ owner, repo });
-            const defaultBranch = repoInfo.default_branch;
-
-            // Fetch inline comments belonging to this CodeRabbit review
+            // Read inline comments belonging to this CodeRabbit review in the source repository
             const reviewComments = await github.paginate(
               github.rest.pulls.listReviewCommentsForReview,
-              { owner, repo, pull_number: pr.number, review_id: review.id, per_page: 100 }
+              { owner, repo: sourceRepo, pull_number: pr.number, review_id: review.id, per_page: 100 }
             );
 
             const feedbackItems = [];
@@ -150,9 +154,13 @@ jobs:
               return;
             }
 
-            async function getRepoFile(filePath, ref) {
+            // Read existing global rules from target_repo (e.g., orih-labs/workflows)
+            const { data: targetInfo } = await github.rest.repos.get({ owner, repo: targetRepo });
+            const targetDefaultBranch = targetInfo.default_branch;
+
+            async function getRepoFile(repoName, filePath, ref) {
               try {
-                const { data } = await github.rest.repos.getContent({ owner, repo, path: filePath, ref });
+                const { data } = await github.rest.repos.getContent({ owner, repo: repoName, path: filePath, ref });
                 if (Array.isArray(data) || !data.content) return { exists: false, sha: null, text: '' };
                 return {
                   exists: true,
@@ -167,23 +175,25 @@ jobs:
 
             const learningsPath = process.env.LEARNINGS_PATH;
             const ocrRulesPath = process.env.OCR_RULES_PATH;
-            const learningsFile = await getRepoFile(learningsPath, defaultBranch);
-            const ocrRulesFile = await getRepoFile(ocrRulesPath, defaultBranch);
+            const learningsFile = await getRepoFile(targetRepo, learningsPath, targetDefaultBranch);
+            const ocrRulesFile = await getRepoFile(targetRepo, ocrRulesPath, targetDefaultBranch);
 
             const systemPrompt = [
-              'You are a senior staff engineer maintaining code review rules for a repository.',
-              'Given CodeRabbit review feedback and the existing rules files, extract ONLY new, reusable, concrete engineering rules that will prevent similar issues in future PRs.',
-              'Discard PR-specific nitpicks, praise, summaries, duplicate rules already covered, and formatting-only comments handled by linters/formatters.',
+              'You are a senior staff engineer maintaining organization-wide code review rules across all repositories.',
+              'Given CodeRabbit review feedback from one repository and the existing global rules files, extract ONLY new, reusable, generalizable engineering rules that apply across future PRs.',
+              'Generalize overly project-specific paths into broad patterns (such as **/*.ts, **/*.go, **/*) when the underlying principle is reusable.',
+              'Discard one-off PR nitpicks, praise, summaries, duplicates already covered, and formatting-only comments handled by linters/formatters.',
               'Write every rule in concise, imperative English.',
               'Return strict JSON with this exact shape and no markdown fences:',
-              '{"rules":[{"path":"glob pattern like **/*.ts or apps/api/**","category":"security|correctness|testing|performance|architecture","rule":"Concise rule text"}]}',
+              '{"rules":[{"path":"glob pattern like **/*.ts or **/*","category":"security|correctness|testing|performance|architecture","rule":"Concise reusable rule text"}]}',
               'If nothing new and reusable should be added, return {"rules":[]}.',
             ].join('\n');
 
             const userPrompt = JSON.stringify({
+              source_repository: `${owner}/${sourceRepo}`,
               pull_request: { number: pr.number, title: pr.title },
-              existing_learnings_md: learningsFile.text.slice(0, 12000),
-              existing_ocr_rules_json: ocrRulesFile.text.slice(0, 12000),
+              existing_global_learnings_md: learningsFile.text.slice(0, 12000),
+              existing_global_ocr_rules_json: ocrRulesFile.text.slice(0, 12000),
               coderabbit_feedback: feedbackItems.slice(0, 40),
             });
 
@@ -250,27 +260,27 @@ jobs:
               : [];
 
             if (rules.length === 0) {
-              core.info('No new reusable rules extracted from CodeRabbit review.');
+              core.info('No new reusable global rules extracted from CodeRabbit review.');
               return;
             }
 
-            // Build updated .agents/rules/review-learnings.md
+            // Build updated rules/global-learnings.md
             const header = [
-              '# Review Learnings',
+              '# Global Review Learnings',
               '',
-              'Reusable engineering rules distilled from CodeRabbit reviews.',
-              'Read automatically by OpenCode CLI (via `opencode.jsonc`) and kept in sync with `.opencodereview/rule.json`.',
+              `Reusable engineering rules distilled from CodeRabbit reviews across \`${owner}\` repositories.`,
+              `Kept in sync with \`${ocrRulesPath}\`, which is merged automatically during every \`open-code-review.yml\` run.`,
               '',
             ].join('\n');
 
             let updatedLearnings = learningsFile.exists ? learningsFile.text.trimEnd() + '\n' : header;
             const dateStr = new Date().toISOString().slice(0, 10);
-            updatedLearnings += `\n## Learned from PR #${pr.number} (${dateStr})\n\n`;
+            updatedLearnings += `\n## Learned from ${owner}/${sourceRepo}#${pr.number} (${dateStr})\n\n`;
             for (const r of rules) {
               updatedLearnings += `- **[${r.category}]** (\`${r.path}\`) ${r.rule}\n`;
             }
 
-            // Build updated .opencodereview/rule.json
+            // Build updated rules/global-rule.json
             let ocrConfig = { rules: [] };
             if (ocrRulesFile.exists && ocrRulesFile.text.trim()) {
               try {
@@ -279,7 +289,7 @@ jobs:
                   ocrConfig = existing;
                 }
               } catch (err) {
-                throw new Error(`Existing ${ocrRulesPath} is not valid JSON: ${err.message}`);
+                throw new Error(`Existing ${targetRepo}/${ocrRulesPath} is not valid JSON: ${err.message}`);
               }
             }
             for (const r of rules) {
@@ -291,24 +301,25 @@ jobs:
             }
             const updatedOcrJson = JSON.stringify(ocrConfig, null, 2) + '\n';
 
-            // Create branch from default branch and commit both files via GitHub API
+            // Create branch and PR in target_repo (e.g., orih-labs/workflows)
             const { data: baseRef } = await github.rest.git.getRef({
               owner,
-              repo,
-              ref: `heads/${defaultBranch}`,
+              repo: targetRepo,
+              ref: `heads/${targetDefaultBranch}`,
             });
-            const branchName = `${branchPrefix}pr-${pr.number}-${context.runId}`;
+            const safeRepo = sourceRepo.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+            const branchName = `${branchPrefix}${safeRepo}-pr-${pr.number}-${context.runId}`;
             await github.rest.git.createRef({
               owner,
-              repo,
+              repo: targetRepo,
               ref: `refs/heads/${branchName}`,
               sha: baseRef.object.sha,
             });
 
-            const commitMsg = `chore(review): learn rules from coderabbit pr #${pr.number}`;
+            const commitMsg = `chore(review): learn global rules from ${sourceRepo} pr #${pr.number}`;
             await github.rest.repos.createOrUpdateFileContents({
               owner,
-              repo,
+              repo: targetRepo,
               path: learningsPath,
               message: commitMsg,
               content: Buffer.from(updatedLearnings, 'utf8').toString('base64'),
@@ -318,7 +329,7 @@ jobs:
 
             await github.rest.repos.createOrUpdateFileContents({
               owner,
-              repo,
+              repo: targetRepo,
               path: ocrRulesPath,
               message: commitMsg,
               content: Buffer.from(updatedOcrJson, 'utf8').toString('base64'),
@@ -329,14 +340,14 @@ jobs:
             const ruleSummary = rules.map((r) => `- **[${r.category}]** (\`${r.path}\`) ${r.rule}`).join('\n');
             const { data: learnPr } = await github.rest.pulls.create({
               owner,
-              repo,
+              repo: targetRepo,
               title: commitMsg,
               head: branchName,
-              base: defaultBranch,
+              base: targetDefaultBranch,
               body: [
-                `## Summary`,
+                '## Summary',
                 '',
-                `Automatically distilled **${rules.length}** new reusable review rule(s) from CodeRabbit's review on PR #${pr.number}.`,
+                `Automatically distilled **${rules.length}** new reusable global review rule(s) from CodeRabbit feedback on ${owner}/${sourceRepo}#${pr.number}.`,
                 '',
                 '## Learned rules',
                 '',
@@ -344,15 +355,16 @@ jobs:
                 '',
                 '## Files updated',
                 '',
-                `- \`${learningsPath}\` (read by OpenCode CLI)`,
-                `- \`${ocrRulesPath}\` (read by OpenCodeReview)`,
+                `- \`${learningsPath}\` (human-readable global log)`,
+                `- \`${ocrRulesPath}\` (automatically merged by \`open-code-review.yml\` across org repos)`,
               ].join('\n'),
             });
 
+            // Comment back on the original PR with the link to the global learning PR
             await github.rest.issues.createComment({
               owner,
-              repo,
+              repo: sourceRepo,
               issue_number: pr.number,
-              body: `Learned **${rules.length}** new review rule(s) from CodeRabbit feedback. Review and merge: ${learnPr.html_url}`,
+              body: `Learned **${rules.length}** new global review rule(s) from CodeRabbit feedback. Review and merge in \`${owner}/${targetRepo}\`: ${learnPr.html_url}`,
             });
-            core.info(`Opened learning PR: ${learnPr.html_url}`);
+            core.info(`Opened global learning PR: ${learnPr.html_url}`);

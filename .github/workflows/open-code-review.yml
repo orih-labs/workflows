@@ -38,8 +38,18 @@ on:
         required: false
         type: string
         default: ""
+      global_rules_repo:
+        description: "Repository in the same org containing the global OCR rules JSON"
+        required: false
+        type: string
+        default: "workflows"
+      global_rules_path:
+        description: "Path to global OCR rules JSON inside global_rules_repo"
+        required: false
+        type: string
+        default: "rules/global-rule.json"
       ocr_rules_path:
-        description: "Path to repository-level OCR custom rules JSON (used only if the file exists)"
+        description: "Optional path to repository-level OCR custom rules JSON (merged after global rules)"
         required: false
         type: string
         default: ".opencodereview/rule.json"
@@ -93,7 +103,7 @@ jobs:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
+          repositories: ${{ (inputs.global_rules_repo != '' && inputs.global_rules_repo != github.event.repository.name) && format('{0},{1}', github.event.repository.name, inputs.global_rules_repo) || github.event.repository.name }}
 
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -101,15 +111,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve PR context, OCR rules, and OpenCode credentials
+      - name: Resolve PR context, merged OCR rules, and OpenCode credentials
         id: ctx
         shell: bash
         env:
           INPUT_LLM_URL: ${{ inputs.llm_url }}
-          INPUT_RULES_PATH: ${{ inputs.ocr_rules_path }}
+          INPUT_GLOBAL_REPO: ${{ inputs.global_rules_repo }}
+          INPUT_GLOBAL_RULES_PATH: ${{ inputs.global_rules_path }}
+          INPUT_LOCAL_RULES_PATH: ${{ inputs.ocr_rules_path }}
           SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
           SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          REPO_OWNER: ${{ github.repository_owner }}
           REPO_ID: ${{ github.repository_id }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || '' }}
         run: |
           set -euo pipefail
@@ -143,11 +157,42 @@ jobs:
           fi
           echo "extra_headers=${extra_headers}" >> "$GITHUB_OUTPUT"
 
-          # Pass custom rules JSON only when present in the target repository
-          rules_file=""
-          if [ -n "$INPUT_RULES_PATH" ] && [ -f "$INPUT_RULES_PATH" ]; then
-            rules_file="$INPUT_RULES_PATH"
+          # Fetch global OCR rules from global_rules_repo and merge with optional local repo rules
+          global_tmp="${RUNNER_TEMP}/ocr-global-rule.json"
+          merged_tmp="${RUNNER_TEMP}/ocr-merged-rule.json"
+          echo '{"rules":[]}' > "$global_tmp"
+
+          if [ -n "$INPUT_GLOBAL_REPO" ] && [ -n "$INPUT_GLOBAL_RULES_PATH" ]; then
+            http_status=$(curl -sS -o "$global_tmp" -w "%{http_code}" \
+              -H "Authorization: Bearer ${APP_TOKEN}" \
+              -H "Accept: application/vnd.github.raw" \
+              "https://api.github.com/repos/${REPO_OWNER}/${INPUT_GLOBAL_REPO}/contents/${INPUT_GLOBAL_RULES_PATH}" || true)
+            if [ "$http_status" != "200" ]; then
+              echo "::warning::Could not fetch global rules (${REPO_OWNER}/${INPUT_GLOBAL_REPO}/${INPUT_GLOBAL_RULES_PATH}, HTTP ${http_status}); continuing without global rules."
+              echo '{"rules":[]}' > "$global_tmp"
+            fi
           fi
+
+          local_file=""
+          if [ -n "$INPUT_LOCAL_RULES_PATH" ] && [ -f "$INPUT_LOCAL_RULES_PATH" ]; then
+            local_file="$INPUT_LOCAL_RULES_PATH"
+          fi
+
+          if [ -n "$local_file" ]; then
+            jq -s '{rules: (((.[0].rules // []) + (.[1].rules // [])))}' "$global_tmp" "$local_file" > "$merged_tmp"
+          else
+            jq '{rules: (.rules // [])}' "$global_tmp" > "$merged_tmp"
+          fi
+
+          rule_count=$(jq '.rules | length' "$merged_tmp")
+          rules_file=""
+          if [ "$rule_count" -gt 0 ]; then
+            rules_file="$merged_tmp"
+            echo "Loaded ${rule_count} merged OCR rule(s)."
+          else
+            echo "No custom OCR rules found; using built-in ruleset only."
+          fi
+
           echo "rules_file=${rules_file}" >> "$GITHUB_OUTPUT"
           echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
 
