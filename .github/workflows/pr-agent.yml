@@ -4,10 +4,10 @@ on:
   workflow_call:
     inputs:
       model:
-        description: "LLM model in LiteLLM format (default: openai/deepseek-v4.1-flash-1214 via OpenCode Go)"
+        description: "LLM model in LiteLLM format (default: openai/deepseek-v4.1-flash via OpenCode Go)"
         required: false
         type: string
-        default: "openai/deepseek-v4.1-flash-1214"
+        default: "openai/deepseek-v4.1-flash"
       api_base:
         description: "OpenAI-compatible base URL (default: OpenCode Go endpoint)"
         required: false
