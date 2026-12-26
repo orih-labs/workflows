@@ -98,7 +98,7 @@ jobs:
     steps:
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
@@ -106,7 +106,7 @@ jobs:
           repositories: ${{ (inputs.global_rules_repo != '' && inputs.global_rules_repo != github.event.repository.name) && format('{0},{1}', github.event.repository.name, inputs.global_rules_repo) || github.event.repository.name }}
 
       - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -225,7 +225,7 @@ jobs:
           inputs.trigger_coderabbit_when_clean == 'true' &&
           steps.ocr.outputs.comments_total == '0' &&
           steps.ctx.outputs.pr_number != ''
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
           CODERABBIT_COMMAND: ${{ inputs.coderabbit_command }}
