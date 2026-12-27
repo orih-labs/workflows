@@ -255,7 +255,7 @@ function skipReason(pr, review, branchPrefix) {
   return '';
 }
 
-async function openLearningPrSafe({ core, branchPrefix, safeRepo, pr, args }) {
+async function openLearningPrSafe({ core, args }) {
   try {
     return await openLearningPr(args);
   } catch (err) {
@@ -335,9 +335,6 @@ module.exports = async ({ github, context, core }) => {
   const safeRepo = sourceRepo.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
   const learnPr = await openLearningPrSafe({
     core,
-    branchPrefix,
-    safeRepo,
-    pr,
     args: {
       github,
       owner,

@@ -78,6 +78,7 @@ function buildExplainPrompt(env, root, comment) {
     path: root.path,
     line: lineInfo,
     finding: clipField(String(root.body || '').replace(/<!--[\s\S]*?-->/g, ''), 4000),
+    // Slice only: trimming a unified diff changes trailing whitespace in context/added lines.
     diff_hunk: String(root.diff_hunk || '').slice(0, 8000),
     reply: clipField(comment.body, 2000),
   });
