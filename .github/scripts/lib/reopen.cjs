@@ -158,6 +158,8 @@ async function recordSummaryNote({ github, owner, repo, prNumber, appSlug, key, 
       kept = kept.slice(1);
       nextBody = `${base}\n\n${buildChecksBlock(kept)}\n`;
     }
+    // ponytail: single read-modify-write, last write wins; a concurrent review run rewriting
+    // this comment can drop the note. Re-read + retry here if notes go missing in practice.
     await github.rest.issues.updateComment({ owner, repo, comment_id: summary.id, body: nextBody });
   } catch (err) {
     core.warning(`Could not update sticky summary with resolve re-check note: ${err.message}`);

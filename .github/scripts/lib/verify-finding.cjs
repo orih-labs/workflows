@@ -127,8 +127,9 @@ async function verifyFinding({ github, owner, repo, headSha, root, core }) {
   const code = await loadCode(github, { owner, repo, root, headSha, core });
   if (!code) return { verdict: 'unknown', detail: 'could not read code' };
 
-  const oldSlice = sliceLines(code.oldFile, range);
-  if (oldSlice.trim() && oldSlice === sliceLines(code.headFile, range)) {
+  // LLM-free only when the whole file is byte-identical at both refs: an unchanged anchor slice
+  // can live in a file where the fix landed elsewhere (or lines shifted), so elsewise ask the LLM.
+  if (code.oldFile !== null && code.oldFile === code.headFile) {
     return {
       verdict: 'still present',
       source: 'anchor',

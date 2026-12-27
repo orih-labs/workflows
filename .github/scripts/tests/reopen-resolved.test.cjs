@@ -204,6 +204,26 @@ test('stops reopening after the cap at the same head and lists the thread in the
       assert.match(calls.summaryUpdates[0].body, /resolved but still failing at `abcdef1` \(reopen cap reached\)/);
     })));
 
+test('after the cap a verified fixed thread is not listed as still failing', () =>
+  withEnv(ENV, () =>
+    withFetch(llmAnswer('RESOLVED'), async () => {
+      const marker = `<!-- ocr-reopen:${HEAD} -->`;
+      const thread = {
+        id: 'T1',
+        isResolved: true,
+        comments: [
+          { databaseId: 10, body: ROOT.body },
+          { databaseId: 21, body: `${marker}\nStill present at \`abcdef1\`: first.` },
+          { databaseId: 22, body: `${marker}\nStill present at \`abcdef1\`: second.` },
+        ],
+      };
+      const { github, context, core, calls } = harness({ thread });
+      await run({ github, context, core });
+      assert.deepEqual(calls.unresolved, []);
+      assert.equal(calls.replies.length, 0);
+      assert.equal(calls.summaryUpdates.length, 0);
+    })));
+
 test('ignores a resolved thread that is not an OpenCodeReview finding', () =>
   withEnv(ENV, async () => {
     const { github, context, core, calls } = harness({

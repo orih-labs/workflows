@@ -312,6 +312,16 @@ function reactionTools({ github, owner, repo, env, core }) {
   };
 }
 
+// Stamp inside the final block (between its start and closing end) so the next run's
+// injectAfterLeadingMarkers strips it.
+function stampRunTag(body, runTag) {
+  const start = body.lastIndexOf(FINAL_MARKER);
+  if (start < 0) return body;
+  const end = body.indexOf(FINAL_MARKER_END, start);
+  if (end < 0) return body;
+  return `${body.slice(0, end)}<!-- ocr-final-run:${runTag} -->\n${body.slice(end)}`;
+}
+
 module.exports = async ({ github, context, core }) => {
   const env = process.env;
   const prNumber = Number(env.PR_NUMBER);
@@ -379,8 +389,7 @@ module.exports = async ({ github, context, core }) => {
   const rawFinalBody = ocrSuccess
     ? await buildSuccessBody({ ...shared, counts, elapsed, stopReason })
     : buildFailureBody(shared);
-  // Inside the final block so injectAfterLeadingMarkers strips it on the next run.
-  const finalBody = rawFinalBody.replace(FINAL_MARKER_END, `<!-- ocr-final-run:${runTag} -->\n${FINAL_MARKER_END}`);
+  const finalBody = stampRunTag(rawFinalBody, runTag);
 
   const finalized = await finalizeComment({ github, core, owner, repo, commentId: comment.id, body: finalBody });
   await cleanupReaction();

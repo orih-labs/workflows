@@ -83,9 +83,10 @@ jobs:
         startsWith(github.event.comment.body, '@orih ')
       )
     concurrency:
-      # Command runs get their own group per comment so they never cancel a review run.
-      group: open-code-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'pull_request' && 'review' || format('command-{0}', github.event.comment.id) }}
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      # Review/full commands join the review group and may cancel an in-flight review; other
+      # commands keep their own group per comment so resolve/explain never cancel a review run.
+      group: open-code-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ (github.event_name == 'pull_request' || startsWith(github.event.comment.body, '@orih review') || startsWith(github.event.comment.body, '@orih full')) && 'review' || format('command-{0}', github.event.comment.id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.event.comment.body, '@orih review') || startsWith(github.event.comment.body, '@orih full') }}
     permissions:
       contents: read
       issues: write

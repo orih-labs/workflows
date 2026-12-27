@@ -95,3 +95,10 @@ test('auto-approve fails closed when the thread state cannot be read', () =>
     await run({ github, context, core });
     assert.equal(calls.approvals.length, 0);
   }));
+
+test('auto-approve fails closed when APP_SLUG is empty', () =>
+  withEnv({ PR_NUMBER: '12', APP_SLUG: '', COMMAND_MODE: '' }, async () => {
+    const { github, context, core, calls } = harness();
+    await run({ github, context, core });
+    assert.equal(calls.approvals.length, 0);
+  }));

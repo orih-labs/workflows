@@ -87,24 +87,23 @@ async function handleThread({ github, context, core, target }) {
   const key = `#discussion_r${rootId}`;
   const note = (suffix) => `- [${locationLabel(root, range)}](${permalink}) — ${suffix}`;
 
-  const reopens = comments.filter((c) => String(c.body || '').includes(marker)).length;
-  if (reopens >= MAX_REOPENS_PER_HEAD) {
-    core.info(`Reopen cap (${MAX_REOPENS_PER_HEAD}) reached for thread ${thread.id} at ${shortSha}; leaving resolved.`);
-    await recordSummaryNote({
-      github,
-      owner,
-      repo,
-      prNumber,
-      appSlug,
-      key,
-      entry: note(`resolved but still failing at \`${shortSha}\` (reopen cap reached).`),
-      core,
-    });
-    return;
-  }
-
   const result = await verifyFinding({ github, owner, repo, headSha, root, core });
   if (result.verdict === 'still present') {
+    const reopens = comments.filter((c) => String(c.body || '').includes(marker)).length;
+    if (reopens >= MAX_REOPENS_PER_HEAD) {
+      core.info(`Reopen cap (${MAX_REOPENS_PER_HEAD}) reached for thread ${thread.id} at ${shortSha}; leaving resolved.`);
+      await recordSummaryNote({
+        github,
+        owner,
+        repo,
+        prNumber,
+        appSlug,
+        key,
+        entry: note(`resolved but still failing at \`${shortSha}\` (reopen cap reached).`),
+        core,
+      });
+      return;
+    }
     await reopenThread({ github, owner, repo, prNumber, headSha, threadId: thread.id, rootId, marker, shortSha, result, core });
     return;
   }

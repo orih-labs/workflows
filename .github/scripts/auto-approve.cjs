@@ -13,6 +13,11 @@ function isOwnApproval(review, headSha, expectedBotLogin) {
 }
 
 async function unresolvedCount(github, { owner, repo, prNumber, appSlug, core }) {
+  if (!appSlug) {
+    // Without the bot slug no thread can be recognized as OCR-owned: fail closed.
+    core.warning('APP_SLUG is not set; cannot identify OpenCodeReview threads; skipping approval.');
+    return null;
+  }
   try {
     const list = await listUnresolvedOcrThreads(github, { owner, repo, prNumber, appSlug });
     return list.length;
@@ -29,11 +34,16 @@ function approvalBody(isExplicit, headSha) {
     : `${APPROVAL_MARKER}\nApproved automatically by OpenCodeReview — no findings on \`${short}\`.`;
 }
 
-module.exports = async ({ github, context, core }) => {
+function prNumberFromEnv() {
   const prNumber = Number(process.env.PR_NUMBER);
   if (!Number.isInteger(prNumber) || prNumber <= 0) {
     throw new Error(`Invalid PR_NUMBER: ${process.env.PR_NUMBER || '(empty)'}`);
   }
+  return prNumber;
+}
+
+module.exports = async ({ github, context, core }) => {
+  const prNumber = prNumberFromEnv();
   const { owner, repo } = context.repo;
   const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
   const headSha = pr.head.sha;

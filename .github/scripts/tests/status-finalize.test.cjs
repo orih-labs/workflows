@@ -55,9 +55,28 @@ async function finalize(body, extraEnv = {}) {
 test('clean run without any run marker still finalizes and stamps the run tag', async () => {
   const calls = await finalize('<!-- ocr-summary -->\n<!-- ocr-checkpoint:abc -->\n\n### summary');
   assert.equal(calls.updates.length, 1);
-  assert.match(calls.updates[0].body, /OpenCodeReview — review complete/);
-  assert.ok(calls.updates[0].body.includes(`<!-- ocr-final-run:${RUN_TAG} -->`));
-  assert.ok(calls.updates[0].body.indexOf('ocr-final-run') < calls.updates[0].body.indexOf('<!-- ocr-final-status:end -->'));
+  const body = calls.updates[0].body;
+  assert.match(body, /OpenCodeReview — review complete/);
+  assert.equal(body.split('<!-- ocr-final-status:end -->').length - 1, 1);
+  assert.ok(body.includes(`<!-- ocr-final-run:${RUN_TAG} -->\n<!-- ocr-final-status:end -->`));
+});
+
+test('stamp replaces any older final block and lands directly before the closing marker', async () => {
+  const stale = [
+    '<!-- ocr-summary -->',
+    '',
+    '<!-- ocr-final-status:start -->',
+    'old block',
+    '<!-- ocr-final-status:end -->',
+    '',
+    'leftover text',
+  ].join('\n');
+  const calls = await finalize(stale);
+  assert.equal(calls.updates.length, 1);
+  const body = calls.updates[0].body;
+  assert.equal(body.split('<!-- ocr-final-status:end -->').length - 1, 1);
+  assert.ok(body.includes(`<!-- ocr-final-run:${RUN_TAG} -->\n<!-- ocr-final-status:end -->`));
+  assert.ok(body.includes('leftover text'));
 });
 
 test('own status marker finalizes', async () => {
