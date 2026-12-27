@@ -1,6 +1,5 @@
 // Discovery of the org reusable workflows referenced by a PR, so the review
 // prompt can see the exact workflow definitions the caller pinned.
-const fs = require('fs');
 
 const WORKFLOW_FILE_RE = /^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/;
 const LOCAL_USE_RE = /uses:\s*\.\/(\.github\/workflows\/[A-Za-z0-9._/-]+\.ya?ml)/;
@@ -26,20 +25,24 @@ function pinnedRefsRegex(owner) {
 }
 
 async function readWorkflowText({ owner, repo, filename, headSha, headersRaw, fetchFn = fetch }) {
-  if (fs.existsSync(filename)) return fs.readFileSync(filename, 'utf8');
   if (!headSha) return '';
-  const resp = await fetchFn(contentsUrl(owner, repo, filename, headSha), { headers: headersRaw });
-  return resp.ok ? resp.text() : '';
+  try {
+    const resp = await fetchFn(contentsUrl(owner, repo, filename, headSha), { headers: headersRaw });
+    return resp.ok ? await resp.text() : '';
+  } catch {
+    // Best-effort discovery: one transient fetch failure must not fail the review context step.
+    return '';
+  }
 }
 
 async function collectWorkflowRefs({ owner, repo, files, headSha, headersRaw, fetchFn }) {
   const refs = new Map();
-  const re = pinnedRefsRegex(owner);
   const workflowFiles = (files || [])
     .filter((file) => file.status !== 'removed' && WORKFLOW_FILE_RE.test(file.filename))
     .slice(0, MAX_WORKFLOW_FILES);
   for (const workflow of workflowFiles) {
     const text = await readWorkflowText({ owner, repo, filename: workflow.filename, headSha, headersRaw, fetchFn });
+    const re = pinnedRefsRegex(owner);
     let match;
     while ((match = re.exec(text)) !== null) {
       refs.set(`${match[1]}/${match[2]}@${match[3]}`, { r: match[1], p: match[2], s: match[3] });
@@ -51,18 +54,24 @@ async function collectWorkflowRefs({ owner, repo, files, headSha, headersRaw, fe
 async function loadWorkflowChunks({ owner, refs, headersRaw, fetchFn = fetch, maxBytes = MAX_WORKFLOW_BYTES, maxWorkflows = MAX_WORKFLOWS }) {
   const chunks = [];
   const visited = new Set();
-  const queue = refs.slice();
+  const queue = Array.from(refs);
   let totalBytes = 0;
   while (queue.length > 0 && visited.size < maxWorkflows && totalBytes < maxBytes) {
     const item = queue.shift();
     const key = `${item.r}/${item.p}@${item.s}`;
     if (visited.has(key)) continue;
     visited.add(key);
-    const resp = await fetchFn(contentsUrl(owner, item.r, item.p, item.s), { headers: headersRaw });
+    let resp;
+    try {
+      resp = await fetchFn(contentsUrl(owner, item.r, item.p, item.s), { headers: headersRaw });
+    } catch {
+      // Best-effort: one failed fetch skips that workflow and keeps the rest.
+      continue;
+    }
     if (!resp.ok) continue;
     const body = await resp.text();
     const slice = body.slice(0, maxBytes - totalBytes);
-    if (!slice) continue;
+    if (!slice) break;
     chunks.push(`### Referenced reusable workflow: ${owner}/${key}\n\`\`\`yaml\n${slice}\n\`\`\``);
     totalBytes += slice.length;
     const localRe = new RegExp(LOCAL_USE_RE.source, 'g');
@@ -74,4 +83,4 @@ async function loadWorkflowChunks({ owner, refs, headersRaw, fetchFn = fetch, ma
   return { chunks, totalBytes };
 }
 
-module.exports = { contentsUrl, escapeRegExp, collectWorkflowRefs, loadWorkflowChunks };
+module.exports = { contentsUrl, collectWorkflowRefs, loadWorkflowChunks };

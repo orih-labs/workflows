@@ -75,6 +75,8 @@ test('embeds and extracts a durable previous-summary backup', () => {
 
 test('degrades safely on oversized or malformed previous-summary payloads', () => {
   assert.equal(embedPreviousSummary(''), '');
+  // 42000 raw chars encode to exactly 56000 base64 chars (the cap); 42001 lands one byte over.
+  assert.notEqual(embedPreviousSummary('a'.repeat(42000)), '');
   assert.equal(embedPreviousSummary('a'.repeat(42001)), '');
   assert.equal(extractPreviousSummary('<!-- ocr-previous-summary:AAAA -->'), '');
   assert.equal(

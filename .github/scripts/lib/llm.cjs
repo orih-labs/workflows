@@ -22,10 +22,12 @@ function isOpenAiCompatible(env = process.env) {
   return String(env.LLM_PROTOCOL || 'openai').toLowerCase() === 'openai';
 }
 
-function timeoutSeconds(env = process.env, maxTimeoutSeconds = 120) {
-  const parsed = Number(env.LLM_TIMEOUT || '300');
-  const requested = Number.isFinite(parsed) && parsed > 0 ? parsed : 300;
-  return Math.max(10, Math.min(requested, maxTimeoutSeconds));
+const MAX_TIMEOUT_SECONDS = 300;
+
+function timeoutSeconds(env = process.env) {
+  const parsed = Number(env.LLM_TIMEOUT || MAX_TIMEOUT_SECONDS);
+  const requested = Number.isFinite(parsed) && parsed > 0 ? parsed : MAX_TIMEOUT_SECONDS;
+  return Math.max(10, Math.min(requested, MAX_TIMEOUT_SECONDS));
 }
 
 async function requestCompletion({ url, headers, signal, seconds, payload }) {
@@ -54,7 +56,7 @@ function completionContent(data) {
   return String((data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '').trim();
 }
 
-async function callLlm({ env = process.env, systemPrompt, userPrompt, temperature = 0.2, maxTimeoutSeconds = 120, core }) {
+async function callLlm({ env = process.env, systemPrompt, userPrompt, temperature = 0.2, core }) {
   const llmUrl = String(env.LLM_URL || '').replace(/\/+$/, '');
   if (!llmUrl) throw new Error('LLM_URL is not set');
   if (!env.OPENCODE_AUTH_TOKEN) throw new Error('OPENCODE_AUTH_TOKEN is not set');
@@ -67,7 +69,7 @@ async function callLlm({ env = process.env, systemPrompt, userPrompt, temperatur
   };
 
   const controller = new AbortController();
-  const seconds = timeoutSeconds(env, maxTimeoutSeconds);
+  const seconds = timeoutSeconds(env);
   const timer = setTimeout(() => controller.abort(), seconds * 1000);
   try {
     const data = await requestCompletion({
@@ -77,6 +79,7 @@ async function callLlm({ env = process.env, systemPrompt, userPrompt, temperatur
       seconds,
       payload: {
         ...parseExtraBody(env.LLM_EXTRA_BODY, core),
+        // Non-streaming only: requestCompletion parses a single JSON body, so LLM_EXTRA_BODY cannot enable SSE.
         stream: false,
         model: env.LLM_MODEL,
         temperature,

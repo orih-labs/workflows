@@ -104,7 +104,7 @@ async function handleInlineResolve({ github, core, owner, repo, pr, comment, roo
   core.info(`Handled inline resolve command for thread ${thread.id}.`);
 }
 
-async function handleInlineExplain({ github, core, pr, comment, root, replyInThread, replaceReaction }) {
+async function handleInlineExplain({ core, pr, comment, root, replyInThread, replaceReaction }) {
   if (!isOpenAiCompatible(process.env)) {
     await replyInThread('<!-- ocr-command:explain -->\nℹ️ `@orih explain` requires `llm_protocol: openai`.');
     await replaceReaction('confused');
@@ -181,7 +181,11 @@ module.exports = async ({ github, context, core }) => {
     'inline-explain': handleInlineExplain,
   };
   const handler = handlers[mode];
-  if (!handler) return;
+  if (!handler) {
+    core.info(`Unknown inline command "${mode}"; ignoring.`);
+    await removeReaction({ ...reactionTarget, reactionId, core });
+    return;
+  }
 
   try {
     await handler({ github, core, owner, repo, pr, comment, root, replyInThread, replaceReaction });

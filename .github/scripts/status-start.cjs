@@ -13,8 +13,10 @@ const {
 const { addReaction } = require('./lib/reactions.cjs');
 
 function statsLine(env) {
-  if (!env.PR_FILES) return '';
-  return ` · ${env.PR_FILES} file(s) (+${env.PR_ADDITIONS || '0'} −${env.PR_DELETIONS || '0'})`;
+  // Only render the diff summary when every stat is known: a missing addition count must not show as +0.
+  const { PR_FILES: files, PR_ADDITIONS: added, PR_DELETIONS: deleted } = env;
+  if (!files || added === undefined || deleted === undefined || added === '' || deleted === '') return '';
+  return ` · ${files} file(s) (+${added} −${deleted})`;
 }
 
 function buildStatusBody({ env, context, owner, repo, runId, statusMarker, existingBody, previousBody }) {

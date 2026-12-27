@@ -97,9 +97,18 @@ test('inline explain reports a non-openai LLM protocol instead of calling the AP
     assert.match(calls.replies[0].body, /requires `llm_protocol: openai`/);
   }));
 
-test('inline resolve posts a failure reply when the thread lookup fails', () =>
+test('inline resolve posts a failure reply when the thread lookup finds nothing', () =>
   withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1' }, async () => {
-    const { github, context, core, calls } = harness({ threads: [], failResolve: true });
+    const { github, context, core, calls } = harness({ threads: [] });
+    await run({ github, context, core });
+    assert.equal(calls.replies.length, 1);
+    assert.match(calls.replies[0].body, /Could not complete this command/);
+    assert.ok(calls.reactions.some(([kind, content]) => kind === 'add' && content === 'confused'));
+  }));
+
+test('inline resolve posts a failure reply when the resolve mutation fails', () =>
+  withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1' }, async () => {
+    const { github, context, core, calls } = harness({ threads: [thread], failResolve: true });
     await run({ github, context, core });
     assert.equal(calls.replies.length, 1);
     assert.match(calls.replies[0].body, /Could not complete this command/);

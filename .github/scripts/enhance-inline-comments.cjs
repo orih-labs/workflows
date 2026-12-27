@@ -12,9 +12,9 @@ function plainFinding(body) {
   let text = String(body || '');
   text = text.replace(/<!--[\s\S]*?-->/g, '');
   text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, '');
-  text = stripHtmlTags(text);
-  text = text.split(/\n\s*\*\*Suggestion:\*\*/i)[0];
   text = text.split(/\n<details>/i)[0];
+  text = text.split(/\n\s*\*\*Suggestion:\*\*/i)[0];
+  text = stripHtmlTags(text);
   text = text.replace(/^#+\s*/gm, '');
   text = text.replace(/\n{3,}/g, '\n\n').trim();
   return text.slice(0, 1200).replace(/```/g, '~~~');
@@ -23,7 +23,10 @@ function plainFinding(body) {
 function lineInfoFor(comment) {
   const startLine = comment.start_line || comment.original_start_line || 0;
   const endLine = comment.line || comment.original_line || comment.start_line || 0;
-  if (startLine && endLine && startLine !== endLine) return `lines ${startLine}-${endLine}`;
+  if (startLine && endLine && startLine !== endLine) {
+    const [from, to] = [startLine, endLine].sort((a, b) => a - b);
+    return `lines ${from}-${to}`;
+  }
   return `line ${endLine || startLine || 'unknown'}`;
 }
 
@@ -63,7 +66,9 @@ function withEnhancement(comment) {
   ].join('\n');
   const nextBody = body + addition;
   if (nextBody.length <= MAX_COMMENT_LENGTH) return nextBody;
-  const room = Math.max(0, MAX_COMMENT_LENGTH - body.length - (addition.length - prompt.length));
+  const room = MAX_COMMENT_LENGTH - body.length - (addition.length - prompt.length);
+  // Body already fills the comment limit: no room for a usable prompt, so leave the finding untouched.
+  if (room < 80) return null;
   return body + addition.replace(prompt, () => prompt.slice(0, room));
 }
 
@@ -83,12 +88,17 @@ module.exports = async ({ github, context, core }) => {
   for (const comment of comments) {
     const body = comment.body || '';
     if (!body.includes(runMarker) || body.includes(ENHANCEMENT_MARKER)) continue;
+    const nextBody = withEnhancement(comment);
+    if (!nextBody) {
+      core.info(`Comment ${comment.id} leaves no room for an agent prompt; skipped.`);
+      continue;
+    }
     try {
       await github.rest.pulls.updateReviewComment({
         owner,
         repo,
         comment_id: comment.id,
-        body: withEnhancement(comment),
+        body: nextBody,
       });
       updated += 1;
     } catch (err) {

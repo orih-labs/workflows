@@ -56,6 +56,7 @@ async function resolvePrContext({ core, env }) {
   core.setOutput('pr_files', meta.prFiles);
   core.setOutput('pr_additions', meta.prAdditions);
   core.setOutput('pr_deletions', meta.prDeletions);
+  return headSha;
 }
 
 async function loadGlobalRules({ owner, env, core }) {
@@ -132,17 +133,24 @@ async function resolveRules({ core, env, runnerTemp }) {
   core.setOutput('rules_summary_path', rulesSummaryPath);
 }
 
-async function loadPrBackground({ owner, repo, pr, headersRaw, headersJson }) {
-  const prResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}`, { headers: headersJson });
-  const headSha = prResp.ok ? ((await prResp.json()).head || {}).sha : null;
-  const filesResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}/files?per_page=100`, { headers: headersJson });
-  if (!filesResp.ok) return { chunks: [], totalBytes: 0 };
-  const files = await filesResp.json();
+async function loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJson, core }) {
+  const files = [];
+  // Bounded to 5 pages (500 files): background discovery is best-effort context.
+  for (let page = 1; page <= 5; page++) {
+    const filesResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}/files?per_page=100&page=${page}`, { headers: headersJson });
+    if (!filesResp.ok) {
+      core.warning(`Could not list PR #${pr} files (HTTP ${filesResp.status}); skipping referenced workflow background.`);
+      return { chunks: [], totalBytes: 0 };
+    }
+    const pageFiles = await filesResp.json();
+    files.push(...pageFiles);
+    if (pageFiles.length < 100) break;
+  }
   const refs = await collectWorkflowRefs({ owner, repo, files, headSha, headersRaw });
   return loadWorkflowChunks({ owner, refs, headersRaw });
 }
 
-async function resolveBackground({ core, env, runnerTemp }) {
+async function resolveBackground({ core, env, runnerTemp, headSha }) {
   const owner = env.REPO_OWNER || '';
   const repo = (env.GITHUB_REPOSITORY || '').split('/')[1] || '';
   const pr = env.PR_NUMBER || '';
@@ -150,7 +158,7 @@ async function resolveBackground({ core, env, runnerTemp }) {
   const bgOut = path.join(runnerTemp, 'ocr-background.txt');
   fs.writeFileSync(bgOut, '', 'utf8');
 
-  if (!pr || !owner) {
+  if (!pr || !owner || !headSha) {
     core.setOutput('background', '');
     return;
   }
@@ -158,7 +166,7 @@ async function resolveBackground({ core, env, runnerTemp }) {
   const headersRaw = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw' };
   const headersJson = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' };
   try {
-    const { chunks, totalBytes } = await loadPrBackground({ owner, repo, pr, headersRaw, headersJson });
+    const { chunks, totalBytes } = await loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJson, core });
     if (chunks.length > 0) {
       const out = `Referenced organization reusable workflows (read from the exact pinned ref):\n\n${chunks.join('\n\n')}`;
       fs.writeFileSync(bgOut, out, 'utf8');
@@ -174,8 +182,8 @@ async function resolveBackground({ core, env, runnerTemp }) {
 module.exports = async ({ github, core }) => {
   const env = process.env;
   const runnerTemp = env.RUNNER_TEMP || '/tmp';
-  await resolvePrContext({ github, core, env });
+  const headSha = await resolvePrContext({ github, core, env });
   await resolveRules({ core, env, runnerTemp });
-  await resolveBackground({ core, env, runnerTemp });
+  await resolveBackground({ core, env, runnerTemp, headSha });
   core.setOutput('pr_number', env.PR_NUMBER || '');
 };

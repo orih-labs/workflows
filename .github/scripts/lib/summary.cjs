@@ -57,9 +57,14 @@ function injectAfterLeadingMarkers(body, block) {
   let i = 0;
   while (i < lines.length && isLeadingMarker(lines[i])) i++;
   const leading = lines.slice(0, i).join('\n');
-  // Drop backup lines: they are transient crash scaffolding and a stale backup must not
-  // survive a successful injection.
-  const restRaw = lines.slice(i).filter((l) => !l.includes('<!-- ocr-previous-summary:'));
+  // Drop backup markers: they are transient crash scaffolding and a stale backup must not
+  // survive a successful injection. Only the marker comment is removed, so body text on the
+  // same line (or a line that merely mentions the marker) survives.
+  const restRaw = lines.slice(i).flatMap((line) => {
+    if (!line.includes('<!-- ocr-previous-summary:')) return [line];
+    const stripped = line.replace(/<!-- ocr-previous-summary:[\s\S]*?-->\s*/g, '').trimEnd();
+    return stripped ? [stripped] : [];
+  });
   let rest = restRaw.join('\n');
   rest = rest.replace(new RegExp(`${FINAL_MARKER}[\\s\\S]*?${FINAL_MARKER_END}\\n?`, 'g'), '');
   rest = rest.trimStart();

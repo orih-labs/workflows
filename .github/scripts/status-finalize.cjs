@@ -188,10 +188,10 @@ async function buildSuccessBody(ctx) {
   const header = buildSuccessHeader({ env, counts, elapsed, stopReason, runUrl });
   const extras = [];
   const stillPlaceholder = currentBody.includes(statusMarker);
-  if (!stillPlaceholder && ctx.walkthrough) {
+  if (!stillPlaceholder && ctx.walkthrough && !currentBody.includes(WALKTHROUGH_MARKER)) {
     extras.push(ctx.walkthrough);
-  } else if (!stillPlaceholder && env.WALKTHROUGH_ENABLED === 'true' && !ctx.walkthroughRequested) {
-    ctx.core.warning('Walkthrough skipped: llm_protocol is not openai or OPENCODE_AUTH_TOKEN is unavailable.');
+  } else if (!stillPlaceholder && env.WALKTHROUGH_ENABLED === 'true' && !ctx.walkthrough) {
+    ctx.core.info('Walkthrough skipped: llm_protocol is not openai, OPENCODE_AUTH_TOKEN is unavailable, or the comment already holds a walkthrough.');
   }
   const rules = buildRulesDetails(env);
   if (rules) extras.push(rules);

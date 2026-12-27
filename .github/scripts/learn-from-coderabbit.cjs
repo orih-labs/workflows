@@ -73,7 +73,10 @@ function parseRules(rawContent, core) {
     core.warning(`Could not parse LLM response as JSON: ${cleaned.slice(0, 400)}`);
     return null;
   }
-  if (!Array.isArray(parsed.rules)) return [];
+  if (!Array.isArray(parsed.rules)) {
+    core.warning(`LLM response has no \`rules\` array (got ${typeof parsed.rules}); treating as no new rules.`);
+    return [];
+  }
   return parsed.rules
     .filter((r) => r && typeof r.rule === 'string' && r.rule.trim().length > 0)
     .map((r) => ({
@@ -122,7 +125,7 @@ function learningsHeader(owner, ocrRulesPath) {
 
 function buildUpdatedLearnings({ learningsFile, header, owner, sourceRepo, pr, rules }) {
   let updated = learningsFile.exists ? learningsFile.text.trimEnd() + '\n' : header;
-  if (!updated.trimStart().startsWith('# ')) updated = `${header}${updated.trimStart()}`;
+  if (!updated.trimStart().startsWith('# ')) updated = `${header}\n${updated.trimStart()}`;
   const dateStr = new Date().toISOString().slice(0, 10);
   updated += `\n## Learned from ${owner}/${sourceRepo}#${pr.number} (${dateStr})\n\n`;
   for (const r of rules) updated += `- **[${r.category}]** (\`${r.path}\`) ${r.rule}\n`;
@@ -187,15 +190,17 @@ async function reportLearnings({ github, owner, sourceRepo, targetRepo, pr, lear
   let nextBody = `${withoutOld}\n\n${section(ruleSummary.slice(0, 4000))}\n`;
   if (nextBody.length > LIMIT) {
     // Keep the heading, markers and learning PR link; trim the older summary instead.
-    const room = Math.max(0, LIMIT - shortSection.length - 3);
-    nextBody = `${withoutOld.slice(0, room)}\n\n${shortSection}\n`;
-    core.warning(`Trimmed sticky summary to fit the GitHub comment limit while keeping the learning PR link.`);
+    // Room is computed so END_MARKER survives intact: a blind slice could break the marker.
+    const tail = `\n\n${shortSection}\n`;
+    const room = Math.max(0, LIMIT - tail.length);
+    nextBody = withoutOld.slice(0, room) + tail;
+    core.warning('Trimmed sticky summary to fit the GitHub comment limit while keeping the learning PR link.');
   }
   await github.rest.issues.updateComment({
     owner,
     repo: sourceRepo,
     comment_id: summaryComment.id,
-    body: nextBody.slice(0, LIMIT),
+    body: nextBody,
   });
   core.info(`Appended learnings to sticky summary comment ${summaryComment.id}.`);
 }
@@ -278,19 +283,14 @@ module.exports = async ({ github, context, core }) => {
     ocrRulesFile,
     feedbackItems,
   });
-  const requestedTimeout = Number(process.env.LLM_TIMEOUT || '180');
-  const maxTimeoutSeconds = Number.isFinite(requestedTimeout) && requestedTimeout > 0
-    ? Math.max(10, Math.ceil(requestedTimeout))
-    : 180;
   const rawContent = await callLlm({
     env: {
       ...process.env,
-      LLM_EXTRA_BODY: JSON.stringify({ ...parseExtraBody(process.env.LLM_EXTRA_BODY), thinking: { type: 'disabled' } }),
+      LLM_EXTRA_BODY: JSON.stringify({ ...parseExtraBody(process.env.LLM_EXTRA_BODY, core), thinking: { type: 'disabled' } }),
     },
     systemPrompt,
     userPrompt,
     temperature: 0.1,
-    maxTimeoutSeconds,
     core,
   });
 
