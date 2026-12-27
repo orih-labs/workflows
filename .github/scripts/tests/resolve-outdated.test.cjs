@@ -1,27 +1,34 @@
 'use strict';
-// Self-check for resolve-outdated: exercises the handler end-to-end against a stubbed GitHub client.
+// Self-check for resolve-outdated against a stubbed GitHub client.
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const run = require('../resolve-outdated.cjs');
 
 const MARKER = '<!-- ocr-auto-resolve-note -->';
-const thread = (overrides = {}) => ({
-  id: 'T1',
-  isResolved: false,
-  isOutdated: true,
-  comments: { nodes: [{ databaseId: 11, body: '![bug · low](b) <!-- ocr-1-1-abc --> problem' }] },
-  ...overrides,
-});
+const ROOT = { databaseId: 11, body: '![bug · low](b) <!-- ocr-1-1-abc --> problem' };
 
-function harness({ threads, existingMarker = false }) {
-  const calls = { replies: [], resolved: [], graphql: 0 };
-  const nodes = threads.map((t) =>
-    existingMarker ? { ...t, tail: { nodes: [{ databaseId: 99, body: MARKER + '\nold' }] } } : t
-  );
+async function withEnv(vars, fn) {
+  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  try {
+    await fn();
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+function harness(threads) {
+  const calls = { resolved: [], replies: [] };
   const github = {
-    graphql: async () => {
-      calls.graphql += 1;
-      return { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes } } } };
+    graphql: async (q, vars) => {
+      if (q.includes('mutation')) {
+        calls.resolved.push(vars.id);
+        return {};
+      }
+      return { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: threads } } } };
     },
     rest: {
       pulls: {
@@ -34,33 +41,39 @@ function harness({ threads, existingMarker = false }) {
   return { github, calls };
 }
 
-test('review mode neither resolves nor replies', async () => {
-  delete process.env.COMMAND_MODE;
-  process.env.PR_NUMBER = '12';
-  const { github, calls } = harness({ threads: [thread()] });
-  await run({ github, context: { repo: { owner: 'o', repo: 'r' } }, core: { info() {} } });
+const thread = (overrides = {}) => ({
+  id: 'T1',
+  isResolved: false,
+  isOutdated: true,
+  comments: { nodes: [ROOT] },
+  ...overrides,
+});
+
+const args = (github) => ({
+  github,
+  context: { repo: { owner: 'o', repo: 'r' } },
+  core: { info() {} },
+});
+
+test('review mode leaves an unresolved outdated thread alone', async () => {
+  const { github, calls } = harness([thread()]);
+  await withEnv({ PR_NUMBER: '12', COMMAND_MODE: '' }, () => run(args(github)));
+  assert.deepEqual(calls.resolved, []);
   assert.equal(calls.replies.length, 0);
 });
 
 test('resolve mode resolves once and replies with the head sha', async () => {
-  process.env.COMMAND_MODE = 'resolve';
-  process.env.PR_NUMBER = '12';
-  const { github, calls } = harness({ threads: [thread()] });
-  const resolved = [];
-  github.graphql = async (q, vars) => {
-    if (q.includes('mutation')) resolved.push(vars.id);
-    return { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [thread()] } } } };
-  };
-  await run({ github, context: { repo: { owner: 'o', repo: 'r' } }, core: { info() {} } });
-  assert.deepEqual(resolved, ['T1']);
+  const { github, calls } = harness([thread()]);
+  await withEnv({ PR_NUMBER: '12', COMMAND_MODE: 'resolve' }, () => run(args(github)));
+  assert.deepEqual(calls.resolved, ['T1']);
   assert.equal(calls.replies.length, 1);
   assert.match(calls.replies[0].body, /abcdef1/);
+  assert.equal(calls.replies[0].comment_id, 11);
 });
 
-test('tail page marker suppresses a duplicate reply', async () => {
-  process.env.COMMAND_MODE = 'resolve';
-  process.env.PR_NUMBER = '12';
-  const { github, calls } = harness({ threads: [thread()], existingMarker: true });
-  await run({ github, context: { repo: { owner: 'o', repo: 'r' } }, core: { info() {} } });
+test('a marker reply found only on the tail page suppresses a duplicate reply', async () => {
+  const t = thread({ tail: { nodes: [{ databaseId: 99, body: `${MARKER}\nold` }] } });
+  const { github, calls } = harness([t]);
+  await withEnv({ PR_NUMBER: '12', COMMAND_MODE: 'resolve' }, () => run(args(github)));
   assert.equal(calls.replies.length, 0);
 });

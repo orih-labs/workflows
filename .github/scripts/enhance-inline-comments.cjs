@@ -88,18 +88,13 @@ module.exports = async ({ github, context, core }) => {
   for (const comment of comments) {
     const body = comment.body || '';
     if (!body.includes(runMarker) || body.includes(ENHANCEMENT_MARKER)) continue;
-    const nextBody = withEnhancement(comment);
-    if (!nextBody) {
-      core.info(`Comment ${comment.id} leaves no room for an agent prompt; skipped.`);
-      continue;
-    }
     try {
-      await github.rest.pulls.updateReviewComment({
-        owner,
-        repo,
-        comment_id: comment.id,
-        body: nextBody,
-      });
+      const nextBody = withEnhancement(comment);
+      if (!nextBody) {
+        core.info(`Comment ${comment.id} leaves no room for an agent prompt; skipped.`);
+        continue;
+      }
+      await github.rest.pulls.updateReviewComment({ owner, repo, comment_id: comment.id, body: nextBody });
       updated += 1;
     } catch (err) {
       core.warning(`Could not enhance inline comment ${comment.id}: ${err.message}`);

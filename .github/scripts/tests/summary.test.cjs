@@ -101,6 +101,19 @@ test('drops the transient backup line once a block is injected', () => {
   assert.match(next, /body text/);
 });
 
+test('strips a backup marker even when it precedes the leading markers', () => {
+  const backup = embedPreviousSummary(`${SUMMARY_MARKER}\nprevious summary`);
+  const body = [backup, SUMMARY_MARKER, `${STATUS_PREFIX}1-1 -->`].join('\n');
+  const next = injectAfterLeadingMarkers(body, `${FINAL_MARKER}\nfinal\n${FINAL_MARKER_END}`);
+  assert.doesNotMatch(next, /ocr-previous-summary/);
+});
+
+test('keeps surrounding text on a line that mentions the backup marker', () => {
+  const body = [SUMMARY_MARKER, 'mentions <!-- ocr-previous-summary:AAAA --> inline'].join('\n');
+  const next = injectAfterLeadingMarkers(body, `${FINAL_MARKER}\nfinal\n${FINAL_MARKER_END}`);
+  assert.match(next, /mentions\s+inline/);
+});
+
 test('parses extra header lists', () => {
   assert.deepEqual(parseExtraHeaders('x-opencode-session=abc, x-other=a=b'), {
     'x-opencode-session': 'abc',

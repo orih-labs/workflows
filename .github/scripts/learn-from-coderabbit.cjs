@@ -73,8 +73,8 @@ function parseRules(rawContent, core) {
     core.warning(`Could not parse LLM response as JSON: ${cleaned.slice(0, 400)}`);
     return null;
   }
-  if (!Array.isArray(parsed.rules)) {
-    core.warning(`LLM response has no \`rules\` array (got ${typeof parsed.rules}); treating as no new rules.`);
+  if (!parsed || !Array.isArray(parsed.rules)) {
+    core.warning(`LLM response has no \`rules\` array (got ${typeof parsed?.rules}); treating as no new rules.`);
     return [];
   }
   return parsed.rules
@@ -186,14 +186,16 @@ async function reportLearnings({ github, owner, sourceRepo, targetRepo, pr, lear
     .replace(new RegExp(`${START_MARKER}[\\s\\S]*?${END_MARKER}\\n?`, 'g'), '')
     .trimEnd();
   const LIMIT = 65000;
-  const shortSection = section('_Rule list omitted to fit the GitHub comment limit; see the learning PR._');
+  const shortBlock = section('_Rule list omitted to fit the GitHub comment limit; see the learning PR._');
   let nextBody = `${withoutOld}\n\n${section(ruleSummary.slice(0, 4000))}\n`;
   if (nextBody.length > LIMIT) {
     // Keep the heading, markers and learning PR link; trim the older summary instead.
     // Room is computed so END_MARKER survives intact: a blind slice could break the marker.
-    const tail = `\n\n${shortSection}\n`;
+    // Cut on a line boundary so a trimmed line is not left half-written.
+    const tail = `\n\n${shortBlock}\n`;
     const room = Math.max(0, LIMIT - tail.length);
-    nextBody = withoutOld.slice(0, room) + tail;
+    const cut = withoutOld.slice(0, room);
+    nextBody = (cut.slice(0, cut.lastIndexOf('\n') + 1) || '') + tail;
     core.warning('Trimmed sticky summary to fit the GitHub comment limit while keeping the learning PR link.');
   }
   await github.rest.issues.updateComment({

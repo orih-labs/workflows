@@ -35,11 +35,13 @@ async function listReviewThreads(github, { owner, repo, prNumber }) {
     for (const thread of connection?.nodes || []) {
       const head = thread.comments?.nodes || [];
       const tail = thread.tail?.nodes || [];
-      const seen = new Set(head.map((c) => c.databaseId).filter((id) => id != null));
+      const seen = new Set(head.map((c) => c.databaseId).filter((id) => id !== null && id !== undefined));
       const { tail: _tail, ...rest } = thread;
       threads.push({
         ...rest,
-        comments: { nodes: head.concat(tail.filter((c) => c.databaseId == null || !seen.has(c.databaseId))) },
+        comments: {
+          nodes: head.concat(tail.filter((c) => c.databaseId === null || c.databaseId === undefined || !seen.has(c.databaseId))),
+        },
       });
     }
     if (!connection?.pageInfo?.hasNextPage) break;

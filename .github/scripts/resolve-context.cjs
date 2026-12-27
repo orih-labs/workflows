@@ -137,12 +137,19 @@ async function loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJ
   const files = [];
   // Bounded to 5 pages (500 files): background discovery is best-effort context.
   for (let page = 1; page <= 5; page++) {
-    const filesResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}/files?per_page=100&page=${page}`, { headers: headersJson });
-    if (!filesResp.ok) {
-      core.warning(`Could not list PR #${pr} files (HTTP ${filesResp.status}); skipping referenced workflow background.`);
+    let pageFiles;
+    try {
+      const filesResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}/files?per_page=100&page=${page}`, { headers: headersJson });
+      if (!filesResp.ok) {
+        core.warning(`Could not list PR #${pr} files (HTTP ${filesResp.status}); skipping referenced workflow background.`);
+        return { chunks: [], totalBytes: 0 };
+      }
+      pageFiles = await filesResp.json();
+    } catch (err) {
+      core.warning(`Could not list PR #${pr} files page ${page} (${err.message}); skipping referenced workflow background.`);
       return { chunks: [], totalBytes: 0 };
     }
-    const pageFiles = await filesResp.json();
+    if (!Array.isArray(pageFiles)) break;
     files.push(...pageFiles);
     if (pageFiles.length < 100) break;
   }
@@ -158,7 +165,7 @@ async function resolveBackground({ core, env, runnerTemp, headSha }) {
   const bgOut = path.join(runnerTemp, 'ocr-background.txt');
   fs.writeFileSync(bgOut, '', 'utf8');
 
-  if (!pr || !owner || !headSha) {
+  if (!pr || !owner) {
     core.setOutput('background', '');
     return;
   }

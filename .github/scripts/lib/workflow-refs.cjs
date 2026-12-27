@@ -69,9 +69,17 @@ async function loadWorkflowChunks({ owner, refs, headersRaw, fetchFn = fetch, ma
       continue;
     }
     if (!resp.ok) continue;
-    const body = await resp.text();
-    const slice = body.slice(0, maxBytes - totalBytes);
-    if (!slice) break;
+    let body = '';
+    try {
+      body = await resp.text();
+    } catch {
+      // Same best-effort rule: a mid-stream body read failure skips this workflow only.
+      continue;
+    }
+    const remaining = maxBytes - totalBytes;
+    if (remaining <= 0) break;
+    const slice = body.slice(0, remaining);
+    if (!slice) continue;
     chunks.push(`### Referenced reusable workflow: ${owner}/${key}\n\`\`\`yaml\n${slice}\n\`\`\``);
     totalBytes += slice.length;
     const localRe = new RegExp(LOCAL_USE_RE.source, 'g');
