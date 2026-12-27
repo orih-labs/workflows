@@ -16,6 +16,7 @@ async function getReviewThread(github, threadNodeId) {
         ... on PullRequestReviewThread {
           id
           isResolved
+          isOutdated
           comments(first: 100) {
             nodes { databaseId body }
           }

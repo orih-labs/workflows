@@ -132,12 +132,23 @@ async function verifyWithLlm({ root, range, headSha, shortSha, code, core }) {
   };
 }
 
-// Verdicts that need no LLM: anchor file gone, or whole file identical at both refs.
-function cheapVerdict({ root, code, headSha, shortSha, range }) {
+// Verdicts that need no LLM: anchor file gone, thread not outdated (anchor lines still
+// there), or whole file identical at both refs when the caller did not pass isOutdated.
+function cheapVerdict({ root, code, isOutdated, headSha, shortSha, range }) {
   if (root.path && code.headFile === null) {
     return { verdict: 'resolved', source: 'missing-file', headSha, shortSha, range };
   }
-  if (code.oldFile !== null && code.oldFile === code.headFile) {
+  if (root.path && isOutdated === false) {
+    return {
+      verdict: 'still present',
+      source: 'anchor',
+      headSha,
+      shortSha,
+      range,
+      evidence: anchorEvidence(root, range),
+    };
+  }
+  if (isOutdated !== true && code.oldFile !== null && code.oldFile === code.headFile) {
     return {
       verdict: 'still present',
       source: 'anchor',
@@ -150,14 +161,14 @@ function cheapVerdict({ root, code, headSha, shortSha, range }) {
   return null;
 }
 
-async function verifyFinding({ github, owner, repo, headSha, root, core, llmBudget }) {
+async function verifyFinding({ github, owner, repo, headSha, root, core, llmBudget, isOutdated }) {
   if (!root || !headSha) return { verdict: 'unknown', detail: 'missing finding or head SHA' };
   const range = lineRange(root);
   const shortSha = String(headSha).slice(0, 7);
   const code = await loadCode(github, { owner, repo, root, headSha, core });
   if (!code) return { verdict: 'unknown', detail: 'could not read code' };
 
-  const cheap = cheapVerdict({ root, code, headSha, shortSha, range });
+  const cheap = cheapVerdict({ root, code, isOutdated, headSha, shortSha, range });
   if (cheap) return cheap;
   if (!llmBudget) return verifyWithLlm({ root, range, headSha, shortSha, code, core });
   if (llmBudget.used >= llmBudget.max) {

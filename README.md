@@ -25,7 +25,7 @@ It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
 │   │   ├── enhance-inline-comments.cjs
 │   │   ├── resolve-outdated.cjs
 │   │   ├── auto-approve.cjs
-│   │   ├── reopen-resolved.cjs      # Verifies a resolved OCR finding at head and reopens it when still present (`--poll` = scheduled scan)
+│   │   ├── reopen-resolved.cjs      # Scheduled poll entrypoint: reopens resolved OCR findings still present at head
 │   │   ├── trigger-coderabbit.cjs
 │   │   ├── inline-command.cjs       # @orih explain / @orih resolve in inline threads
 │   │   ├── status-finalize.cjs      # Completion/failure summary + walkthrough/learnings
@@ -145,8 +145,8 @@ PR opened / updated (non-draft, non-bot)
   - `@orih resolve` — verifies the finding against the current head first; resolves the thread and replies inline only when the finding is gone. If it still reproduces, the thread stays open and the reply shows the evidence.
 - **Resolved thread re-checks (scheduled poll):** GitHub treats thread resolution as a webhook-only event (`pull_request_review_thread` is invalid as an Actions trigger), so `reopen-resolved-poll.yml` runs hourly (`cron: '23 * * * *'`, plus `workflow_dispatch` for a first check before it lands on the default branch). It enumerates the repositories the App installation can see, walks their open non-draft PRs (bot PRs, forks, drafts and closed PRs skipped), and picks OCR-owned threads that are resolved by **any** actor:
   - Anchor file missing at head → the finding is gone; thread stays closed and the pair is cached as verified-resolved.
-  - Anchored code unchanged since the finding's `original_commit_id` → the finding still reproduces (no LLM call) and the thread is reopened with `unresolveReviewThread` plus a short inline reply (`Still present at \`<sha>\`: …`); a stale bot approval at the same head is dismissed.
-  - Anchored code changed, or a file-level finding → the LLM decides from the finding text, old and new code; only an explicit `still present` verdict reopens. `resolved` leaves the thread closed; an ambiguous verdict, empty answer, or LLM/network error leaves the thread closed and is recorded in the sticky summary as "could not verify" (anti-loop).
+  - Thread still current (`isOutdated == false`, the anchored lines did not change) → the finding still reproduces (no LLM call) and the thread is reopened with `unresolveReviewThread` plus a short inline reply (`Still present at \`<sha>\`: …`); a stale bot approval at the same head is dismissed.
+  - Thread outdated (`isOutdated == true`) or a file-level finding → the LLM decides from the finding text, old and new code; only an explicit `still present` verdict reopens. `resolved` leaves the thread closed; an ambiguous verdict, empty answer, or LLM/network error leaves the thread closed and is recorded in the sticky summary as "could not verify" (anti-loop).
   - Reopens are capped at 2 per thread per head SHA; after that the thread stays closed and is listed in the sticky summary as "resolved but still failing". Threads not opened by the OpenCodeReview bot are ignored and per-repo/per-PR API failures are logged warnings that never fail the run.
   - Verified-resolved threads get **no comment at all**; they are remembered in an `actions/cache` state file (`{threadId: headSha}`) so the next hourly run skips them until the head moves. A missing or corrupt state file is treated as empty state, never a failure.
   - At most 10 LLM verifications per run (unchanged-anchor checks are free and always run); the run log prints the updated count. The App must be installed on the repositories to poll, and the workflow reuses `APP_ID` / `APP_PRIVATE_KEY` — no new secret.

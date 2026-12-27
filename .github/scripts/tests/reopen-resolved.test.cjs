@@ -22,10 +22,11 @@ const ROOT = {
 const OLD_CONTENT = 'const a = 1;\nconst b = 2;\nbad();\n';
 const NEW_CONTENT = 'const a = 1;\nconst b = 2;\nfixed();\n';
 
-function makeThread({ id = 'T1', databaseId = 10, isResolved = true, resolvedBy = { login: 'alice' }, root = ROOT, comments } = {}) {
+function makeThread({ id = 'T1', databaseId = 10, isResolved = true, isOutdated = true, resolvedBy = { login: 'alice' }, root = ROOT, comments } = {}) {
   return {
     id,
     isResolved,
+    isOutdated,
     resolvedBy,
     root,
     comments: comments || [{ databaseId, body: root.body }],
@@ -92,6 +93,7 @@ function harness(overrides = {}) {
                 nodes: Object.values(threads).map((t) => ({
                   id: t.id,
                   isResolved: t.isResolved,
+                  isOutdated: t.isOutdated,
                   resolvedBy: t.resolvedBy,
                   comments: { nodes: [{ body: t.comments[0].body, author: { login: t.root.user?.login } }] },
                 })),
@@ -103,7 +105,7 @@ function harness(overrides = {}) {
       calls.threadFetches += 1;
       const t = threads[vars.id];
       if (!t) return { node: null };
-      return { node: { id: t.id, isResolved: t.isResolved, comments: { nodes: t.comments } } };
+      return { node: { id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, comments: { nodes: t.comments } } };
     },
     rest: {
       apps: {
@@ -202,7 +204,7 @@ const noLlm = async () => {
 };
 
 test('reopens a resolved thread when the anchored code is unchanged (no LLM call)', async () => {
-  const h = harness({ contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } } });
+  const h = harness({ contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } }, threads: { T1: makeThread({ isOutdated: false }) } });
   await withEnv(h.env, () => withFetch(noLlm, () => run(h)));
   assert.deepEqual(h.calls.unresolved, ['T1']);
   assert.equal(h.calls.replies.length, 1);
@@ -218,6 +220,22 @@ test('reopens when the anchor changed and the LLM says still present', async () 
   assert.deepEqual(h.calls.unresolved, ['T1']);
   assert.equal(h.calls.replies.length, 1);
   assert.match(h.calls.replies[0].body, /Still present at `abcdef1`: the finding still applies to `a\.cjs` \(line 3\) at the current head\./);
+});
+
+test('trusts isOutdated=false: still present without an LLM even when the rest of the file changed', async () => {
+  const h = harness({ threads: { T1: makeThread({ isOutdated: false }) } });
+  await withEnv(h.env, () => withFetch(noLlm, () => run(h)));
+  assert.deepEqual(h.calls.unresolved, ['T1']);
+  assert.match(h.calls.replies[0].body, /the anchored code at `a\.cjs` \(line 3\) is unchanged/);
+});
+
+test('asks the LLM when isOutdated=true even if the old and new file bodies match', async () => {
+  const h = harness({ contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } } });
+  const llm = llmAnswer('STILL_PRESENT');
+  await withEnv(h.env, () => withFetch(llm, () => run(h)));
+  assert.equal(llm.calls, 1);
+  assert.deepEqual(h.calls.unresolved, ['T1']);
+  assert.match(h.calls.replies[0].body, /the finding still applies/);
 });
 
 test('leaves the thread resolved, comments nothing and caches the pair when the LLM says resolved', async () => {
@@ -243,6 +261,7 @@ test('a cached verified-resolved thread is not re-checked while the head is unch
 test('a cache entry for an older head is re-verified', async () => {
   const h = harness({
     contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } },
+    threads: { T1: makeThread({ isOutdated: false }) },
     stateInitial: JSON.stringify({ T1: OLD }),
   });
   await withEnv(h.env, () => withFetch(noLlm, () => run(h)));
@@ -253,6 +272,7 @@ test('a cache entry for an older head is re-verified', async () => {
 test('a corrupt cache is treated as empty state, not a failure', async () => {
   const h = harness({
     contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } },
+    threads: { T1: makeThread({ isOutdated: false }) },
     stateInitial: '{not json',
   });
   await withEnv(h.env, () => withFetch(noLlm, () => run(h)));
@@ -263,7 +283,7 @@ test('a corrupt cache is treated as empty state, not a failure', async () => {
 test('any resolver counts: human, PR author, agent or bot', async () => {
   const threads = {};
   ['alice', 'pull-author', 'orih-labs[bot]', 'coderabbitai[bot]'].forEach((login, i) => {
-    threads[`T${i + 1}`] = makeThread({ id: `T${i + 1}`, databaseId: 10 + i, resolvedBy: { login } });
+    threads[`T${i + 1}`] = makeThread({ id: `T${i + 1}`, databaseId: 10 + i, isOutdated: false, resolvedBy: { login } });
   });
   const h = harness({ threads, contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } } });
   await withEnv(h.env, () => withFetch(noLlm, () => run(h)));
@@ -292,6 +312,7 @@ test('threads without a resolver, still open, or not OCR findings are ignored', 
 test('draft PRs, bot PRs, fork heads and closed PRs are skipped', async () => {
   const h = harness({
     contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } },
+    threads: { T1: makeThread({ isOutdated: false }) },
     prs: {
       'orih-labs/workflows': [
         makePr({ number: 1, draft: true }),
@@ -331,6 +352,7 @@ test('does not reopen on an LLM error and records it in the sticky summary', asy
 test('stops reopening after the cap at the same head and lists the thread in the sticky summary', async () => {
   const marker = `<!-- ocr-reopen:${HEAD} -->`;
   const thread = makeThread({
+    isOutdated: false,
     comments: [
       { databaseId: 10, body: ROOT.body },
       { databaseId: 21, body: `${marker}\nStill present at \`abcdef1\`: first.` },
@@ -389,7 +411,7 @@ test('reopen dismisses a stale bot approval submitted at the same head', async (
     },
     { id: 902, state: 'APPROVED', commit_id: HEAD, user: { login: 'alice' }, body: 'LGTM' },
   ];
-  const h = harness({ reviews, contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } } });
+  const h = harness({ reviews, contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } }, threads: { T1: makeThread({ isOutdated: false }) } });
   await withEnv(h.env, () => withFetch(noLlm, () => run(h)));
   assert.deepEqual(h.calls.unresolved, ['T1']);
   assert.deepEqual(h.calls.dismissed.map((d) => d.review_id), [900]);
@@ -400,7 +422,7 @@ test('LLM verifications are capped per run while unchanged-anchor checks still r
   for (let i = 1; i <= 12; i += 1) {
     threads[`T${i}`] = makeThread({ id: `T${i}`, databaseId: 10 + i });
   }
-  threads.T13 = makeThread({ id: 'T13', databaseId: 30, root: { ...ROOT, id: 30, path: 'b.cjs' } });
+  threads.T13 = makeThread({ id: 'T13', databaseId: 30, isOutdated: false, root: { ...ROOT, id: 30, path: 'b.cjs' } });
   const h = harness({
     threads,
     contents: {
@@ -425,6 +447,7 @@ test('a failing repository is skipped so the other repositories still get polled
     ],
     repoErrors: { 'orih-labs/broken': 'Resource not accessible by integration' },
     contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } },
+    threads: { T1: makeThread({ isOutdated: false }) },
   });
   await withEnv(h.env, () => withFetch(noLlm, () => run(h)));
   assert.ok(h.calls.warnings.some((w) => w.includes('Skipping repository orih-labs/broken')));
@@ -439,6 +462,7 @@ test('cached state is not pruned when a repository failed in the same run', asyn
     ],
     repoErrors: { 'orih-labs/broken': 'Forbidden' },
     contents: { 'a.cjs': { old: OLD_CONTENT, new: OLD_CONTENT } },
+    threads: { T1: makeThread({ isOutdated: false }) },
     stateInitial: JSON.stringify({ TZ: HEAD }),
   });
   await withEnv(h.env, () => withFetch(noLlm, () => run(h)));

@@ -108,7 +108,16 @@ async function handleThread({ github, context, core, owner, repo, prNumber, head
   const note = (suffix) => `- [${locationLabel(root, range)}](${permalink}) — ${suffix}`;
   const summarize = (entry) => recordSummaryNote({ github, owner, repo, prNumber, appSlug, key, entry, core });
 
-  const result = await verifyFinding({ github, owner, repo, headSha, root, core, llmBudget: budget });
+  const result = await verifyFinding({
+    github,
+    owner,
+    repo,
+    headSha,
+    root,
+    core,
+    llmBudget: budget,
+    isOutdated: thread.isOutdated,
+  });
   if (result.verdict === 'resolved') {
     // A verified-resolved finding gets no comment at all; the cache is what keeps the next
     // hourly run from re-verifying (or re-asking the LLM) until the head moves.
