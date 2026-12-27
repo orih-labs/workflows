@@ -15,16 +15,15 @@ It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
 ```text
 .
 ├── .github/workflows/
-│   ├── code-review.yml              # Unified entrypoint (recommended; calls both below)
-│   ├── open-code-review.yml         # Reusable OCR workflow + CodeRabbit clean gate
-│   └── learn-from-coderabbit.yml    # Reusable Hermes-style global learning loop
+│   ├── code-review.yml              # Unified reusable workflow (entrypoint for all repos)
+│   ├── code-review-caller.yml       # Dogfood caller for this repository
+│   ├── open-code-review.yml         # Internal OCR workflow + CodeRabbit clean gate
+│   └── learn-from-coderabbit.yml    # Internal Hermes-style global learning loop
 ├── rules/
 │   ├── global-learnings.md          # Human-readable global rules log
 │   └── global-rule.json             # Global OpenCodeReview rules (auto-merged)
 ├── templates/
-│   ├── code-review-caller.yml       # Minimal single-file caller (recommended)
-│   ├── ocr-caller.yml               # Standalone caller template for OpenCodeReview
-│   └── learn-coderabbit-caller.yml  # Standalone caller template for learning loop
+│   └── code-review-caller.yml       # Minimal single-file caller for org repos
 └── README.md
 ```
 
@@ -63,19 +62,10 @@ Configure these under **Organization Settings > Secrets and variables > Actions 
 
 ## 3. Enabling OpenCodeReview + CodeRabbit + Learn Loop
 
-### Recommended: Single Minimal Caller File
-
-Copy [`templates/code-review-caller.yml`](templates/code-review-caller.yml) to `.github/workflows/code-review.yml` in the target repository (~20 lines total; all `if:` guards, `concurrency:` settings, and logic live centrally in `orih-labs/workflows`):
+Copy [`templates/code-review-caller.yml`](templates/code-review-caller.yml) to `.github/workflows/code-review.yml` in the target repository (21 lines total; all `if:` guards, `concurrency:` settings, and logic live centrally in `orih-labs/workflows`):
 
 ```bash
 cp templates/code-review-caller.yml /path/to/target-repo/.github/workflows/code-review.yml
-```
-
-Alternatively, if you prefer separate caller files per workflow:
-
-```bash
-cp templates/ocr-caller.yml /path/to/target-repo/.github/workflows/open-code-review.yml
-cp templates/learn-coderabbit-caller.yml /path/to/target-repo/.github/workflows/learn-from-coderabbit.yml
 ```
 
 ### CodeRabbit Configuration (Web Dashboard)
