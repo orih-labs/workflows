@@ -51,6 +51,25 @@ async function collectWorkflowRefs({ owner, repo, files, headSha, headersRaw, fe
   return Array.from(refs.values());
 }
 
+async function fetchWorkflowBody({ owner, ref, headersRaw, fetchFn }) {
+  try {
+    const resp = await fetchFn(contentsUrl(owner, ref.r, ref.p, ref.s), { headers: headersRaw });
+    if (!resp.ok) return '';
+    return await resp.text();
+  } catch {
+    // Best-effort: one failed workflow fetch or body read skips only that workflow.
+    return '';
+  }
+}
+
+function enqueueLocalUses(body, ref, queue) {
+  const localRe = new RegExp(LOCAL_USE_RE.source, 'g');
+  let localMatch;
+  while ((localMatch = localRe.exec(body)) !== null) {
+    queue.push({ r: ref.r, p: localMatch[1], s: ref.s });
+  }
+}
+
 async function loadWorkflowChunks({ owner, refs, headersRaw, fetchFn = fetch, maxBytes = MAX_WORKFLOW_BYTES, maxWorkflows = MAX_WORKFLOWS }) {
   const chunks = [];
   const visited = new Set();
@@ -61,30 +80,12 @@ async function loadWorkflowChunks({ owner, refs, headersRaw, fetchFn = fetch, ma
     const key = `${item.r}/${item.p}@${item.s}`;
     if (visited.has(key)) continue;
     visited.add(key);
-    let resp;
-    try {
-      resp = await fetchFn(contentsUrl(owner, item.r, item.p, item.s), { headers: headersRaw });
-    } catch {
-      // Best-effort: one failed fetch skips that workflow and keeps the rest.
-      continue;
-    }
-    if (!resp.ok) continue;
-    let body = '';
-    try {
-      body = await resp.text();
-    } catch {
-      // Same best-effort rule: a mid-stream body read failure skips this workflow only.
-      continue;
-    }
+    const body = await fetchWorkflowBody({ owner, ref: item, headersRaw, fetchFn });
     const slice = body.slice(0, maxBytes - totalBytes);
     if (!slice) continue;
     chunks.push(`### Referenced reusable workflow: ${owner}/${key}\n\`\`\`yaml\n${slice}\n\`\`\``);
     totalBytes += slice.length;
-    const localRe = new RegExp(LOCAL_USE_RE.source, 'g');
-    let localMatch;
-    while ((localMatch = localRe.exec(body)) !== null) {
-      queue.push({ r: item.r, p: localMatch[1], s: item.s });
-    }
+    enqueueLocalUses(body, item, queue);
   }
   return { chunks, totalBytes };
 }

@@ -249,19 +249,30 @@ async function openLearningPr({ github, owner, targetRepo, targetDefaultBranch, 
   return learnPr;
 }
 
+function skipReason(pr, review, branchPrefix) {
+  if (!pr || !review || !review.id) return 'Event does not contain pull_request and review payloads; skipping.';
+  if (branchPrefix && pr.head.ref.startsWith(branchPrefix)) return `Skipping self-generated learning PR branch: ${pr.head.ref}`;
+  return '';
+}
+
+async function openLearningPrSafe({ core, branchPrefix, safeRepo, pr, args }) {
+  try {
+    return await openLearningPr(args);
+  } catch (err) {
+    core.setFailed(`Failed to open the learning PR in ${args.owner}/${args.targetRepo} (branch ${branchPrefix}${safeRepo}-pr-${pr.number}): HTTP ${err.status || '?'} ${err.message}`);
+    return null;
+  }
+}
+
 module.exports = async ({ github, context, core }) => {
   const { owner, repo: sourceRepo } = context.repo;
   const targetRepo = process.env.TARGET_REPO || sourceRepo;
   const pr = context.payload.pull_request;
   const review = context.payload.review;
-  if (!pr || !review || !review.id) {
-    core.info('Event does not contain pull_request and review payloads; skipping.');
-    return;
-  }
-
   const branchPrefix = process.env.PR_BRANCH_PREFIX || 'chore/learn-coderabbit-';
-  if (branchPrefix && pr.head.ref.startsWith(branchPrefix)) {
-    core.info(`Skipping self-generated learning PR branch: ${pr.head.ref}`);
+  const skip = skipReason(pr, review, branchPrefix);
+  if (skip) {
+    core.info(skip);
     return;
   }
 
@@ -322,9 +333,12 @@ module.exports = async ({ github, context, core }) => {
   const commitMsg = `chore(review): learn global rules from ${sourceRepo} pr #${pr.number}`;
 
   const safeRepo = sourceRepo.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
-  let learnPr;
-  try {
-    learnPr = await openLearningPr({
+  const learnPr = await openLearningPrSafe({
+    core,
+    branchPrefix,
+    safeRepo,
+    pr,
+    args: {
       github,
       owner,
       targetRepo,
@@ -338,11 +352,9 @@ module.exports = async ({ github, context, core }) => {
       updatedOcrJson,
       commitMsg,
       body: buildPrBody({ owner, sourceRepo, pr, targetRepo, learningsPath, ocrRulesPath, rules, ruleSummary }),
-    });
-  } catch (err) {
-    core.setFailed(`Failed to open the learning PR in ${owner}/${targetRepo} (branch ${branchPrefix}${safeRepo}-pr-${pr.number}): HTTP ${err.status || '?'} ${err.message}`);
-    return;
-  }
+    },
+  });
+  if (!learnPr) return;
 
   await reportLearnings({ github, owner, sourceRepo, targetRepo, pr, learnPr, rules, ruleSummary, core });
   core.info(`Opened global learning PR: ${learnPr.html_url}`);

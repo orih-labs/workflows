@@ -53,12 +53,19 @@ async function resolveThreadRoot({ github, owner, repo, comment }) {
   return root;
 }
 
-function buildExplainPrompt(env, root, comment) {
+function formatLineInfo(root) {
   const endLine = root.line || root.original_line;
   const startLine = root.start_line || root.original_start_line;
-  const lineInfo = startLine && endLine && startLine !== endLine
-    ? `${startLine}-${endLine}`
-    : String(endLine || startLine || 'unknown');
+  if (startLine && endLine && startLine !== endLine) return `${startLine}-${endLine}`;
+  return String(endLine || startLine || 'unknown');
+}
+
+function clipField(value, limit) {
+  return String(value || '').trim().slice(0, limit);
+}
+
+function buildExplainPrompt(env, root, comment) {
+  const lineInfo = formatLineInfo(root);
   const systemPrompt = [
     'You are OpenCodeReview, replying inside a GitHub pull request review thread.',
     `Answer in ${env.LANGUAGE || 'English'}.`,
@@ -70,9 +77,9 @@ function buildExplainPrompt(env, root, comment) {
   const userPrompt = JSON.stringify({
     path: root.path,
     line: lineInfo,
-    finding: String(root.body || '').replace(/<!--[\s\S]*?-->/g, '').trim().slice(0, 4000),
-    diff_hunk: String(root.diff_hunk || '').slice(0, 8000),
-    reply: String(comment.body || '').trim().slice(0, 2000),
+    finding: clipField(String(root.body || '').replace(/<!--[\s\S]*?-->/g, ''), 4000),
+    diff_hunk: clipField(root.diff_hunk || '', 8000),
+    reply: clipField(comment.body, 2000),
   });
   return { systemPrompt, userPrompt };
 }

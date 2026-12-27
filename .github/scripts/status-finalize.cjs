@@ -183,30 +183,110 @@ function buildFailureHeader(runUrl) {
   ].join('\n');
 }
 
-async function buildSuccessBody(ctx) {
-  const { env, currentBody, counts, elapsed, stopReason, validPreviousBody, runUrl, statusMarker, summaryMarker, core, ocrSuccess } = ctx;
-  const header = buildSuccessHeader({ env, counts, elapsed, stopReason, runUrl });
+function walkthroughSkipReason({ env, currentBody, ocrSuccess }) {
+  if (currentBody.includes(WALKTHROUGH_MARKER)) return 'the status comment already holds a walkthrough';
+  if ((env.LLM_PROTOCOL || 'openai').toLowerCase() !== 'openai') return 'llm_protocol is not openai';
+  if (!env.OPENCODE_AUTH_TOKEN) return 'OPENCODE_AUTH_TOKEN is unavailable';
+  if (!ocrSuccess) return 'the review did not succeed';
+  return 'generation failed';
+}
+
+function buildExtras(ctx) {
+  const { env, currentBody, statusMarker, walkthrough, ocrSuccess, core } = ctx;
   const extras = [];
   const stillPlaceholder = currentBody.includes(statusMarker);
-  if (!stillPlaceholder && ctx.walkthrough && !currentBody.includes(WALKTHROUGH_MARKER)) {
-    extras.push(ctx.walkthrough);
-  } else if (!stillPlaceholder && env.WALKTHROUGH_ENABLED === 'true' && !ctx.walkthrough) {
-    let reason = 'generation failed';
-    if (currentBody.includes(WALKTHROUGH_MARKER)) reason = 'the status comment already holds a walkthrough';
-    else if ((env.LLM_PROTOCOL || 'openai').toLowerCase() !== 'openai') reason = 'llm_protocol is not openai';
-    else if (!env.OPENCODE_AUTH_TOKEN) reason = 'OPENCODE_AUTH_TOKEN is unavailable';
-    else if (!ocrSuccess) reason = 'the review did not succeed';
-    core.info(`Walkthrough skipped: ${reason}.`);
+  if (!stillPlaceholder) {
+    if (walkthrough && !currentBody.includes(WALKTHROUGH_MARKER)) {
+      extras.push(walkthrough);
+    } else if (env.WALKTHROUGH_ENABLED === 'true' && !walkthrough) {
+      core.info(`Walkthrough skipped: ${walkthroughSkipReason({ env, currentBody, ocrSuccess })}.`);
+    }
   }
   const rules = buildRulesDetails(env);
   if (rules) extras.push(rules);
-  const block = [header, ...extras, FINAL_MARKER_END].join('\n\n');
+  return extras;
+}
+
+async function buildSuccessBody(ctx) {
+  const { env, currentBody, counts, elapsed, stopReason, validPreviousBody, runUrl, statusMarker, summaryMarker } = ctx;
+  const header = buildSuccessHeader({ env, counts, elapsed, stopReason, runUrl });
+  const block = [header, ...buildExtras(ctx), FINAL_MARKER_END].join('\n\n');
   const fallbackMarkers = placeholderMarkers({ currentBody, summaryMarker, statusMarker });
 
-  if (!stillPlaceholder) return injectAfterLeadingMarkers(currentBody, block);
+  if (!currentBody.includes(statusMarker)) return injectAfterLeadingMarkers(currentBody, block);
   if (stopReason) return injectAfterLeadingMarkers(validPreviousBody || fallbackMarkers, buildStoppedHeader(stopReason, runUrl));
   if (validPreviousBody) return injectAfterLeadingMarkers(validPreviousBody, buildNoChangeHeader({ env, runUrl }));
   return injectAfterLeadingMarkers(fallbackMarkers, block);
+}
+
+function readValidPrevious(previousPath) {
+  const saved = fs.existsSync(previousPath) ? fs.readFileSync(previousPath, 'utf8') : '';
+  return saved.trim() && !saved.includes(STATUS_PREFIX) ? saved : '';
+}
+
+async function refreshLatestBody({ github, core, owner, repo, prNumber, appSlug, comment, markers }) {
+  try {
+    const latest = await findSummaryComment(github, { owner, repo, prNumber, appSlug });
+    const latestBody = latest && latest.id === comment.id ? latest.body || '' : '';
+    return markers.some((marker) => latestBody.includes(marker)) ? latestBody : '';
+  } catch (err) {
+    core.warning(`Could not re-read review summary before finalizing: ${err.message}`);
+    return '';
+  }
+}
+
+async function finalizeComment({ github, core, owner, repo, commentId, body }) {
+  try {
+    await github.rest.issues.updateComment({ owner, repo, comment_id: commentId, body });
+    core.info(`Finalized review status comment ${commentId}.`);
+    return true;
+  } catch (err) {
+    core.warning(`Could not finalize review status comment: ${err.message}`);
+    return false;
+  }
+}
+
+function runContext(env, context) {
+  const { owner, repo } = context.repo;
+  const runId = env.GITHUB_RUN_ID || context.runId;
+  const runTag = `${runId}-${env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
+  return {
+    owner,
+    repo,
+    appSlug: env.APP_SLUG || '',
+    runTag,
+    statusMarker: `${STATUS_PREFIX}${runTag} -->`,
+    runSummaryMarker: `${SUMMARY_RUN_PREFIX}${runTag} -->`,
+    runUrl: `${context.serverUrl}/${owner}/${repo}/actions/runs/${runId}`,
+  };
+}
+
+async function findSummarySafe({ github, core, owner, repo, prNumber, appSlug }) {
+  try {
+    return await findSummaryComment(github, { owner, repo, prNumber, appSlug });
+  } catch (err) {
+    core.warning(`Could not read review summary comment: ${err.message}`);
+    return null;
+  }
+}
+
+function readElapsed(env) {
+  const startEpoch = Number(env.START_EPOCH || 0);
+  return startEpoch ? Math.max(0, Math.round((Date.now() - startEpoch) / 1000)) : null;
+}
+
+async function walkthroughFor(ctx) {
+  const { env, ocrSuccess, currentBody, statusMarker } = ctx;
+  const wanted = ocrSuccess
+    && !currentBody.includes(statusMarker)
+    && walkthroughRequested(env, currentBody);
+  const text = wanted ? await buildWalkthrough(ctx) : '';
+  return { wanted, text };
+}
+
+function finalReaction(finalized, ocrSuccess, stopReason, counts) {
+  if (!finalized || !ocrSuccess || stopReason) return 'confused';
+  return counts.total === 0 ? 'hooray' : 'rocket';
 }
 
 function buildFailureBody({ currentBody, validPreviousBody, runUrl, runSummaryMarker, statusMarker, summaryMarker }) {
@@ -219,13 +299,7 @@ function buildFailureBody({ currentBody, validPreviousBody, runUrl, runSummaryMa
 module.exports = async ({ github, context, core }) => {
   const env = process.env;
   const prNumber = Number(env.PR_NUMBER);
-  const { owner, repo } = context.repo;
-  const appSlug = env.APP_SLUG || '';
-  const runId = env.GITHUB_RUN_ID || context.runId;
-  const runTag = `${runId}-${env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
-  const statusMarker = `${STATUS_PREFIX}${runTag} -->`;
-  const runSummaryMarker = `${SUMMARY_RUN_PREFIX}${runTag} -->`;
-  const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${runId}`;
+  const { owner, repo, appSlug, runTag, statusMarker, runSummaryMarker, runUrl } = runContext(env, context);
   const previousPath = `${env.RUNNER_TEMP || os.tmpdir()}/ocr-previous-summary.md`;
   const reactionKind = env.REACTION_KIND || '';
   const reactionId = env.REACTION_ID || '';
@@ -250,12 +324,7 @@ module.exports = async ({ github, context, core }) => {
     core,
   });
 
-  let comment = null;
-  try {
-    comment = await findSummaryComment(github, { owner, repo, prNumber, appSlug });
-  } catch (err) {
-    core.warning(`Could not read review summary comment: ${err.message}`);
-  }
+  const comment = await findSummarySafe({ github, core, owner, repo, prNumber, appSlug });
   if (!comment) {
     core.warning('No OpenCodeReview summary comment found to finalize.');
     await cleanupReaction();
@@ -269,34 +338,27 @@ module.exports = async ({ github, context, core }) => {
     return;
   }
 
-  const savedPreviousBody = fs.existsSync(previousPath) ? fs.readFileSync(previousPath, 'utf8') : '';
-  const validPreviousBody = savedPreviousBody.trim() && !savedPreviousBody.includes(STATUS_PREFIX)
-    ? savedPreviousBody
-    : '';
+  const savedPreviousBody = readValidPrevious(previousPath);
   const stopReason = env.PUBLICATION_STOP_REASON || '';
-  const startEpoch = Number(env.START_EPOCH || 0);
-  const elapsed = startEpoch ? Math.max(0, Math.round((Date.now() - startEpoch) / 1000)) : null;
+  const elapsed = readElapsed(env);
   const ocrSuccess = env.OCR_OUTCOME === 'success';
   const counts = readCounts(env);
 
-  const walkthroughWanted = ocrSuccess
-    && !currentBody.includes(statusMarker)
-    && walkthroughRequested(env, currentBody);
-  const walkthrough = walkthroughWanted
-    ? await buildWalkthrough({ github, core, env, owner, repo, prNumber })
-    : '';
+  const walkthrough = await walkthroughFor({ github, core, env, owner, repo, prNumber, ocrSuccess, currentBody, statusMarker });
 
   // Re-read right before writing: learn-from-coderabbit appends to this same
   // comment without sharing a lock, so build against the latest body.
-  try {
-    const latest = await findSummaryComment(github, { owner, repo, prNumber, appSlug });
-    const latestBody = latest && latest.id === comment.id ? latest.body || '' : '';
-    if (latestBody.includes(statusMarker) || latestBody.includes(runSummaryMarker)) {
-      currentBody = latestBody;
-    }
-  } catch (err) {
-    core.warning(`Could not re-read review summary before finalizing: ${err.message}`);
-  }
+  const latestBody = await refreshLatestBody({
+    github,
+    core,
+    owner,
+    repo,
+    prNumber,
+    appSlug,
+    comment,
+    markers: [statusMarker, runSummaryMarker],
+  });
+  if (latestBody) currentBody = latestBody;
 
   const shared = {
     env,
@@ -306,9 +368,9 @@ module.exports = async ({ github, context, core }) => {
     repo,
     prNumber,
     currentBody,
-    validPreviousBody,
-    walkthrough,
-    walkthroughRequested: walkthroughWanted,
+    validPreviousBody: savedPreviousBody,
+    walkthrough: walkthrough.text,
+    walkthroughRequested: walkthrough.wanted,
     ocrSuccess,
     runUrl,
     statusMarker,
@@ -320,15 +382,8 @@ module.exports = async ({ github, context, core }) => {
     ? await buildSuccessBody({ ...shared, counts, elapsed, stopReason })
     : buildFailureBody(shared);
 
-  let finalized = false;
-  try {
-    await github.rest.issues.updateComment({ owner, repo, comment_id: comment.id, body: finalBody });
-    finalized = true;
-    core.info(`Finalized review status comment ${comment.id}.`);
-  } catch (err) {
-    core.warning(`Could not finalize review status comment: ${err.message}`);
-  }
+  const finalized = await finalizeComment({ github, core, owner, repo, commentId: comment.id, body: finalBody });
   await cleanupReaction();
   // A failed update leaves the in-progress placeholder in place; do not react as success.
-  await addFinalReaction(finalized && ocrSuccess && !stopReason ? (counts.total === 0 ? 'hooray' : 'rocket') : 'confused');
+  await addFinalReaction(finalReaction(finalized, ocrSuccess, stopReason, counts));
 };

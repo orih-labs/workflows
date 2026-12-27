@@ -27,9 +27,13 @@ function plainFinding(body) {
   return text.slice(0, 1200).replace(/```/g, '~~~');
 }
 
+function firstTruthy(...values) {
+  return values.find((value) => value);
+}
+
 function lineInfoFor(comment) {
-  const startLine = comment.start_line || comment.original_start_line || 0;
-  const endLine = comment.line || comment.original_line || comment.start_line || 0;
+  const startLine = firstTruthy(comment.start_line, comment.original_start_line);
+  const endLine = firstTruthy(comment.line, comment.original_line, comment.start_line);
   if (startLine && endLine && startLine !== endLine) {
     const [from, to] = [startLine, endLine].sort((a, b) => a - b);
     return `lines ${from}-${to}`;
@@ -79,6 +83,23 @@ function withEnhancement(comment) {
   return body + addition.replace(prompt, () => prompt.slice(0, room));
 }
 
+async function enhanceComment({ github, core, owner, repo, comment, runMarker }) {
+  const body = comment.body || '';
+  if (!body.includes(runMarker) || body.includes(ENHANCEMENT_MARKER)) return '';
+  try {
+    const nextBody = withEnhancement(comment);
+    if (!nextBody) {
+      core.info(`Comment ${comment.id} leaves no room for an agent prompt; skipped.`);
+      return '';
+    }
+    await github.rest.pulls.updateReviewComment({ owner, repo, comment_id: comment.id, body: nextBody });
+    return 'ok';
+  } catch (err) {
+    core.warning(`Could not enhance inline comment ${comment.id}: ${err.message}`);
+    return 'failed';
+  }
+}
+
 module.exports = async ({ github, context, core }) => {
   const prNumber = Number(process.env.PR_NUMBER);
   const { owner, repo } = context.repo;
@@ -94,20 +115,9 @@ module.exports = async ({ github, context, core }) => {
   let updated = 0;
   let failed = 0;
   for (const comment of comments) {
-    const body = comment.body || '';
-    if (!body.includes(runMarker) || body.includes(ENHANCEMENT_MARKER)) continue;
-    try {
-      const nextBody = withEnhancement(comment);
-      if (!nextBody) {
-        core.info(`Comment ${comment.id} leaves no room for an agent prompt; skipped.`);
-        continue;
-      }
-      await github.rest.pulls.updateReviewComment({ owner, repo, comment_id: comment.id, body: nextBody });
-      updated += 1;
-    } catch (err) {
-      failed += 1;
-      core.warning(`Could not enhance inline comment ${comment.id}: ${err.message}`);
-    }
+    const outcome = await enhanceComment({ github, core, owner, repo, comment, runMarker });
+    if (outcome === 'ok') updated += 1;
+    if (outcome === 'failed') failed += 1;
   }
   core.info(`Enhanced ${updated} inline comment(s) from run ${runTag}, ${failed} failed.`);
   if (failed) core.warning(`Failed to enhance ${failed} inline comment(s); see warnings above.`);

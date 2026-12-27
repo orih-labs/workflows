@@ -40,13 +40,23 @@ async function fetchPrMeta({ owner, repo, prNumber, token, core }) {
   return meta;
 }
 
-async function resolvePrContext({ core, env }) {
+function repoEnv(env) {
   const owner = env.REPO_OWNER || '';
   const repo = (env.GITHUB_REPOSITORY || '').split('/')[1] || '';
   const prNumber = env.PR_NUMBER || '';
-  const meta = await fetchPrMeta({ owner, repo, prNumber, token: env.APP_TOKEN || '', core });
+  return { owner, repo, prNumber };
+}
+
+function pickRefs(meta, env) {
   const baseRef = meta.baseRef || env.EVENT_BASE_REF || '';
   const headSha = meta.headSha || env.EVENT_HEAD_SHA || '';
+  return { baseRef, headSha };
+}
+
+async function resolvePrContext({ core, env }) {
+  const { owner, repo, prNumber } = repoEnv(env);
+  const meta = await fetchPrMeta({ owner, repo, prNumber, token: env.APP_TOKEN || '', core });
+  const { baseRef, headSha } = pickRefs(meta, env);
 
   if (!baseRef || !headSha) {
     throw new Error(`Could not resolve base_ref/head_sha for PR #${prNumber}`);
@@ -133,8 +143,7 @@ async function resolveRules({ core, env, runnerTemp }) {
   core.setOutput('rules_summary_path', rulesSummaryPath);
 }
 
-async function loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJson, core }) {
-  if (!pr || !owner || !repo || !headSha) return { chunks: [], totalBytes: 0 };
+async function fetchPrFiles({ owner, repo, pr, headersJson, core }) {
   const files = [];
   // Bounded to 5 pages (500 files): background discovery is best-effort context.
   for (let page = 1; page <= 5; page++) {
@@ -154,6 +163,12 @@ async function loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJ
     files.push(...pageFiles);
     if (pageFiles.length < 100) break;
   }
+  return files;
+}
+
+async function loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJson, core }) {
+  if (!pr || !owner || !repo || !headSha) return { chunks: [], totalBytes: 0 };
+  const files = await fetchPrFiles({ owner, repo, pr, headersJson, core });
   if (files.length === 0) {
     core.warning(`No PR files listed for PR #${pr}; skipping referenced workflow background.`);
     return { chunks: [], totalBytes: 0 };

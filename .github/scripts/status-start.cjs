@@ -69,13 +69,32 @@ async function addAckReaction({ github, core, owner, repo, env }) {
   return { kind: id ? kind : '', id: id || '' };
 }
 
+function syncPreviousSummary(existingBody, previousPath) {
+  // A placeholder left by a cancelled run may still carry a compact backup of
+  // the previous final summary; prefer that over the placeholder itself.
+  const previousBody = existingBody.includes(STATUS_PREFIX)
+    ? extractPreviousSummary(existingBody)
+    : existingBody;
+  if (previousBody.trim()) fs.writeFileSync(previousPath, previousBody, 'utf8');
+  // Leftover from an earlier step/attempt on this runner; status-finalize reads
+  // the same path, so keep it in sync with the comment we just read.
+  else if (fs.existsSync(previousPath)) fs.unlinkSync(previousPath);
+  return previousBody;
+}
+
+async function publishStatusComment({ github, core, owner, repo, prNumber, existing, lookupFailed, body }) {
+  // A failed lookup must not publish a second sticky summary comment.
+  if (lookupFailed) return null;
+  return writeStatusComment({ github, core, owner, repo, prNumber, existing, body });
+}
+
 module.exports = async ({ github, context, core }) => {
   const env = process.env;
   const prNumber = Number(env.PR_NUMBER);
   const { owner, repo } = context.repo;
   const appSlug = env.APP_SLUG || '';
-  const runTag = `${env.GITHUB_RUN_ID || context.runId}-${env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
   const runId = env.GITHUB_RUN_ID || context.runId;
+  const runTag = `${runId}-${env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
   const statusMarker = `${STATUS_PREFIX}${runTag} -->`;
   const startedAt = Date.now();
 
@@ -90,31 +109,18 @@ module.exports = async ({ github, context, core }) => {
 
   const previousPath = `${env.RUNNER_TEMP || os.tmpdir()}/ocr-previous-summary.md`;
   const existingBody = existing ? existing.body || '' : '';
-  // A placeholder left by a cancelled run may still carry a compact backup of
-  // the previous final summary; prefer that over the placeholder itself.
-  const previousBody = existingBody.includes(STATUS_PREFIX)
-    ? extractPreviousSummary(existingBody)
-    : existingBody;
-  if (previousBody.trim()) {
-    fs.writeFileSync(previousPath, previousBody, 'utf8');
-  } else if (fs.existsSync(previousPath)) {
-    // Leftover from an earlier step/attempt on this runner; status-finalize reads
-    // the same path, so keep it in sync with the comment we just read.
-    fs.unlinkSync(previousPath);
-  }
+  const previousBody = syncPreviousSummary(existingBody, previousPath);
 
-  // A failed lookup must not publish a second sticky summary comment.
-  const commentId = lookupFailed
-    ? null
-    : await writeStatusComment({
-      github,
-      core,
-      owner,
-      repo,
-      prNumber,
-      existing,
-      body: buildStatusBody({ env, context, owner, repo, runId, statusMarker, existingBody, previousBody }),
-    });
+  const commentId = await publishStatusComment({
+    github,
+    core,
+    owner,
+    repo,
+    prNumber,
+    existing,
+    lookupFailed,
+    body: buildStatusBody({ env, context, owner, repo, runId, statusMarker, existingBody, previousBody }),
+  });
 
   core.setOutput('comment_id', commentId || '');
   core.setOutput('start_epoch', String(startedAt));
