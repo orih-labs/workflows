@@ -296,33 +296,27 @@ function buildFailureBody({ currentBody, validPreviousBody, runUrl, runSummaryMa
   return injectAfterLeadingMarkers(placeholderMarkers({ currentBody, summaryMarker, statusMarker }), header);
 }
 
+function reactionTools({ github, owner, repo, env, core }) {
+  const target = {
+    github,
+    owner,
+    repo,
+    kind: env.REACTION_KIND || '',
+    commentId: Number(env.TRIGGER_COMMENT_ID || '0'),
+    core,
+  };
+  return {
+    cleanup: () => removeReaction({ ...target, reactionId: env.REACTION_ID || '' }),
+    add: (content) => addReaction({ ...target, content }),
+  };
+}
+
 module.exports = async ({ github, context, core }) => {
   const env = process.env;
   const prNumber = Number(env.PR_NUMBER);
   const { owner, repo, appSlug, runTag, statusMarker, runSummaryMarker, runUrl } = runContext(env, context);
   const previousPath = `${env.RUNNER_TEMP || os.tmpdir()}/ocr-previous-summary.md`;
-  const reactionKind = env.REACTION_KIND || '';
-  const reactionId = env.REACTION_ID || '';
-  const reactionCommentId = Number(env.TRIGGER_COMMENT_ID || '0');
-
-  const cleanupReaction = () => removeReaction({
-    github,
-    owner,
-    repo,
-    kind: reactionKind,
-    commentId: reactionCommentId,
-    reactionId,
-    core,
-  });
-  const addFinalReaction = (content) => addReaction({
-    github,
-    owner,
-    repo,
-    kind: reactionKind,
-    commentId: reactionCommentId,
-    content,
-    core,
-  });
+  const { cleanup: cleanupReaction, add: addFinalReaction } = reactionTools({ github, owner, repo, env, core });
 
   const comment = await findSummarySafe({ github, core, owner, repo, prNumber, appSlug });
   if (!comment) {
