@@ -163,8 +163,15 @@ async function resolveBackground({ core, env, runnerTemp, headSha }) {
     return;
   }
 
-  const headersRaw = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw' };
-  const headersJson = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' };
+  // Same headers as fetchGitHub: raw/json fetches elsewhere also send these.
+  const apiHeaders = (accept) => ({
+    Authorization: `Bearer ${token}`,
+    Accept: accept,
+    'User-Agent': 'open-code-review-workflow',
+    'X-GitHub-Api-Version': '2022-11-28',
+  });
+  const headersRaw = apiHeaders('application/vnd.github.raw');
+  const headersJson = apiHeaders('application/vnd.github+json');
   try {
     const { chunks, totalBytes } = await loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJson, core });
     if (chunks.length > 0) {
