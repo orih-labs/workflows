@@ -94,7 +94,7 @@ Configure these under **Organization Settings > Secrets and variables > Actions 
 
 ## 3. Enabling OpenCodeReview + CodeRabbit + Learn Loop
 
-Copy [`templates/code-review-caller.yml`](templates/code-review-caller.yml) to `.github/workflows/code-review.yml` in the target repository (22 lines total; all `if:` guards, `concurrency:` settings, and logic live centrally in `orih-labs/workflows`):
+Copy [`templates/code-review-caller.yml`](templates/code-review-caller.yml) to `.github/workflows/code-review.yml` in the target repository (25 lines total; all `if:` guards, `concurrency:` settings, and logic live centrally in `orih-labs/workflows`):
 
 ```bash
 cp templates/code-review-caller.yml /path/to/target-repo/.github/workflows/code-review.yml
