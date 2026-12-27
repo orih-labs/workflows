@@ -50,17 +50,29 @@ function makePr(overrides = {}) {
   };
 }
 
-function harness({
-  threads = { T1: makeThread() },
-  contents = { 'a.cjs': { old: OLD_CONTENT, new: NEW_CONTENT } },
-  repos = [{ full_name: 'orih-labs/workflows', archived: false }],
-  prs = {},
-  repoErrors = {},
-  reviews = [],
-  summaryBody = '<!-- ocr-summary -->\n### Summary\n\nAll good.',
-  hasSummary = true,
-  stateInitial,
-} = {}) {
+const HARNESS_DEFAULTS = {
+  threads: { T1: makeThread() },
+  contents: { 'a.cjs': { old: OLD_CONTENT, new: NEW_CONTENT } },
+  repos: [{ full_name: 'orih-labs/workflows', archived: false }],
+  prs: {},
+  repoErrors: {},
+  reviews: [],
+  summaryBody: '<!-- ocr-summary -->\n### Summary\n\nAll good.',
+  hasSummary: true,
+};
+
+function harness(overrides = {}) {
+  const {
+    threads,
+    contents,
+    repos,
+    prs,
+    repoErrors,
+    reviews,
+    summaryBody,
+    hasSummary,
+    stateInitial,
+  } = { ...HARNESS_DEFAULTS, ...overrides };
   const stateFile = tempState(stateInitial);
   const calls = { unresolved: [], replies: [], dismissed: [], summaryUpdates: [], warnings: [], infos: [], threadFetches: 0, listCalls: 0 };
   const summary = { current: hasSummary ? { id: 77, user: { login: 'orih[bot]' }, body: summaryBody } : null };

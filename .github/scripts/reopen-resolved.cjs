@@ -75,23 +75,30 @@ async function reopenThread({ github, owner, repo, prNumber, headSha, threadId, 
   core.info(`Reopened OCR finding thread ${threadId} at ${shortSha} (${result.source}).`);
 }
 
-async function handleThread({ github, context, core, owner, repo, prNumber, headSha, threadNodeId, appSlug, state, budget }) {
+async function loadCandidate({ github, owner, repo, threadNodeId, appSlug, core }) {
   const thread = await getReviewThread(github, threadNodeId);
   if (!thread || !thread.isResolved) {
     core.info(`Review thread ${threadNodeId} is absent or not resolved; skipping.`);
-    return 'skipped';
+    return null;
   }
   const comments = thread.comments?.nodes || [];
   const rootId = comments[0]?.databaseId;
   if (!rootId) {
     core.warning(`Review thread ${thread.id} has no root comment; skipping.`);
-    return 'skipped';
+    return null;
   }
   const { data: root } = await github.rest.pulls.getReviewComment({ owner, repo, comment_id: rootId });
   if (!isOwnedOcrFindingRoot(root, appSlug)) {
     core.info(`Resolved thread ${thread.id} is not an OpenCodeReview finding; ignoring.`);
-    return 'skipped';
+    return null;
   }
+  return { thread, comments, root, rootId };
+}
+
+async function handleThread({ github, context, core, owner, repo, prNumber, headSha, threadNodeId, appSlug, state, budget }) {
+  const candidate = await loadCandidate({ github, owner, repo, threadNodeId, appSlug, core });
+  if (!candidate) return 'skipped';
+  const { thread, comments, root, rootId } = candidate;
 
   const shortSha = String(headSha).slice(0, 7);
   const marker = reopenMarker(headSha);
@@ -99,6 +106,7 @@ async function handleThread({ github, context, core, owner, repo, prNumber, head
   const permalink = `${context.serverUrl || 'https://github.com'}/${owner}/${repo}/pull/${prNumber}#discussion_r${rootId}`;
   const key = `#discussion_r${rootId}`;
   const note = (suffix) => `- [${locationLabel(root, range)}](${permalink}) — ${suffix}`;
+  const summarize = (entry) => recordSummaryNote({ github, owner, repo, prNumber, appSlug, key, entry, core });
 
   const result = await verifyFinding({ github, owner, repo, headSha, root, core, llmBudget: budget });
   if (result.verdict === 'resolved') {
@@ -112,38 +120,20 @@ async function handleThread({ github, context, core, owner, repo, prNumber, head
     core.info(`Skipped OCR finding thread ${thread.id} at ${shortSha}: ${result.detail}.`);
     return 'skipped';
   }
-  if (result.verdict === 'still present') {
-    delete state[threadNodeId];
-    const reopens = comments.filter((c) => String(c.body || '').includes(marker)).length;
-    if (reopens >= MAX_REOPENS_PER_HEAD) {
-      core.info(`Reopen cap (${MAX_REOPENS_PER_HEAD}) reached for thread ${thread.id} at ${shortSha}; leaving resolved.`);
-      await recordSummaryNote({
-        github,
-        owner,
-        repo,
-        prNumber,
-        appSlug,
-        key,
-        entry: note(`resolved but still failing at \`${shortSha}\` (reopen cap reached).`),
-        core,
-      });
-      return 'capped';
-    }
-    await reopenThread({ github, owner, repo, prNumber, headSha, threadId: thread.id, rootId, marker, shortSha, result, appSlug, core });
-    return 'reopened';
+  if (result.verdict !== 'still present') {
+    core.warning(`Could not verify resolved OCR thread ${thread.id} at ${shortSha}: ${result.detail}`);
+    await summarize(note(`could not verify at \`${shortSha}\` (${result.detail}).`));
+    return 'unverified';
   }
-  core.warning(`Could not verify resolved OCR thread ${thread.id} at ${shortSha}: ${result.detail}`);
-  await recordSummaryNote({
-    github,
-    owner,
-    repo,
-    prNumber,
-    appSlug,
-    key,
-    entry: note(`could not verify at \`${shortSha}\` (${result.detail}).`),
-    core,
-  });
-  return 'unverified';
+  delete state[threadNodeId];
+  const reopens = comments.filter((c) => String(c.body || '').includes(marker)).length;
+  if (reopens >= MAX_REOPENS_PER_HEAD) {
+    core.info(`Reopen cap (${MAX_REOPENS_PER_HEAD}) reached for thread ${thread.id} at ${shortSha}; leaving resolved.`);
+    await summarize(note(`resolved but still failing at \`${shortSha}\` (reopen cap reached).`));
+    return 'capped';
+  }
+  await reopenThread({ github, owner, repo, prNumber, headSha, threadId: thread.id, rootId, marker, shortSha, result, appSlug, core });
+  return 'reopened';
 }
 
 async function pollPullRequest({ github, context, core, owner, repo, pr, appSlug, state, seen, budget, stats }) {
@@ -167,6 +157,55 @@ async function pollPullRequest({ github, context, core, owner, repo, pr, appSlug
   }
 }
 
+async function pollRepoPrs({ github, context, core, repo, owner, name, appSlug, state, seen, budget, stats }) {
+  let prs;
+  try {
+    prs = await github.paginate(github.rest.pulls.list, { owner, repo: name, state: 'open', per_page: 100 });
+  } catch (err) {
+    stats.errors += 1;
+    core.warning(`Skipping repository ${repo.full_name}: ${err.message}`);
+    return;
+  }
+  for (const pr of prs) {
+    if (!isEligiblePr(pr, repo.full_name)) continue;
+    stats.prs += 1;
+    try {
+      await pollPullRequest({ github, context, core, owner, repo: name, pr, appSlug, state, seen, budget, stats });
+    } catch (err) {
+      stats.errors += 1;
+      core.warning(`Skipping pull request ${repo.full_name}#${pr.number}: ${err.message}`);
+    }
+  }
+}
+
+async function pollRepo(args) {
+  const { repo, stats } = args;
+  if (repo.archived) return;
+  const [owner, name] = String(repo.full_name).split('/');
+  if (!owner || !name) return;
+  stats.repos += 1;
+  await pollRepoPrs({ ...args, owner, name });
+}
+
+function finalizePoll({ stateFile, state, seen, stats, budget, core }) {
+  // Drop state for threads that are no longer resolved OCR candidates, unless a repo or PR
+  // failed this run: its candidates were not seen, so pruning would discard live entries.
+  if (stats.errors === 0) {
+    for (const id of Object.keys(state)) if (!seen.has(id)) delete state[id];
+  }
+  try {
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+  } catch (err) {
+    core.warning(`Could not write resolved-finding poll state ${stateFile}: ${err.message}`);
+  }
+  core.info(
+    `Resolved-finding poll: ${stats.repos} repo(s), ${stats.prs} PR(s), ${stats.candidates} candidate thread(s) — ` +
+    `${stats.cached} cached, ${stats.reopened} reopened, ${stats.capped} at reopen cap, ${stats.resolved} verified resolved, ` +
+    `${stats.skipped} skipped, ${stats.unverified} unverified, ${stats.errors} error(s); ` +
+    `LLM verifications ${budget.used}/${budget.max}.`
+  );
+}
+
 async function poll({ github, context, core }) {
   const appSlug = process.env.APP_SLUG || '';
   const stateFile = process.env.REOPEN_POLL_STATE || DEFAULT_STATE_FILE;
@@ -188,46 +227,9 @@ async function poll({ github, context, core }) {
 
   const repos = await listInstallationRepos(github);
   for (const repo of repos) {
-    if (repo.archived) continue;
-    const [owner, name] = String(repo.full_name || '').split('/');
-    if (!owner || !name) continue;
-    stats.repos += 1;
-    let prs;
-    try {
-      prs = await github.paginate(github.rest.pulls.list, { owner, repo: name, state: 'open', per_page: 100 });
-    } catch (err) {
-      stats.errors += 1;
-      core.warning(`Skipping repository ${repo.full_name}: ${err.message}`);
-      continue;
-    }
-    for (const pr of prs) {
-      if (!isEligiblePr(pr, repo.full_name)) continue;
-      stats.prs += 1;
-      try {
-        await pollPullRequest({ github, context, core, owner, repo: name, pr, appSlug, state, seen, budget, stats });
-      } catch (err) {
-        stats.errors += 1;
-        core.warning(`Skipping pull request ${repo.full_name}#${pr.number}: ${err.message}`);
-      }
-    }
+    await pollRepo({ github, context, core, repo, appSlug, state, seen, budget, stats });
   }
-
-  // Drop state for threads that are no longer resolved OCR candidates, unless a repo or PR
-  // failed this run: its candidates were not seen, so pruning would discard live entries.
-  if (stats.errors === 0) {
-    for (const id of Object.keys(state)) if (!seen.has(id)) delete state[id];
-  }
-  try {
-    fs.writeFileSync(stateFile, JSON.stringify(state));
-  } catch (err) {
-    core.warning(`Could not write resolved-finding poll state ${stateFile}: ${err.message}`);
-  }
-  core.info(
-    `Resolved-finding poll: ${stats.repos} repo(s), ${stats.prs} PR(s), ${stats.candidates} candidate thread(s) — ` +
-    `${stats.cached} cached, ${stats.reopened} reopened, ${stats.capped} at reopen cap, ${stats.resolved} verified resolved, ` +
-    `${stats.skipped} skipped, ${stats.unverified} unverified, ${stats.errors} error(s); ` +
-    `LLM verifications ${budget.used}/${budget.max}.`
-  );
+  finalizePoll({ stateFile, state, seen, stats, budget, core });
 }
 
 module.exports = async ({ github, context, core }) => {

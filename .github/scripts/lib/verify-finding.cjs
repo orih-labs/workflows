@@ -132,20 +132,11 @@ async function verifyWithLlm({ root, range, headSha, shortSha, code, core }) {
   };
 }
 
-async function verifyFinding({ github, owner, repo, headSha, root, core, llmBudget }) {
-  if (!root || !headSha) return { verdict: 'unknown', detail: 'missing finding or head SHA' };
-  const range = lineRange(root);
-  const shortSha = String(headSha).slice(0, 7);
-  const code = await loadCode(github, { owner, repo, root, headSha, core });
-  if (!code) return { verdict: 'unknown', detail: 'could not read code' };
-
-  // Anchor file gone at head: the finding has no code left to apply to, no LLM needed.
+// Verdicts that need no LLM: anchor file gone, or whole file identical at both refs.
+function cheapVerdict({ root, code, headSha, shortSha, range }) {
   if (root.path && code.headFile === null) {
     return { verdict: 'resolved', source: 'missing-file', headSha, shortSha, range };
   }
-
-  // LLM-free only when the whole file is byte-identical at both refs: an unchanged anchor slice
-  // can live in a file where the fix landed elsewhere (or lines shifted), so elsewise ask the LLM.
   if (code.oldFile !== null && code.oldFile === code.headFile) {
     return {
       verdict: 'still present',
@@ -156,10 +147,23 @@ async function verifyFinding({ github, owner, repo, headSha, root, core, llmBudg
       evidence: anchorEvidence(root, range),
     };
   }
-  if (llmBudget && llmBudget.used >= llmBudget.max) {
+  return null;
+}
+
+async function verifyFinding({ github, owner, repo, headSha, root, core, llmBudget }) {
+  if (!root || !headSha) return { verdict: 'unknown', detail: 'missing finding or head SHA' };
+  const range = lineRange(root);
+  const shortSha = String(headSha).slice(0, 7);
+  const code = await loadCode(github, { owner, repo, root, headSha, core });
+  if (!code) return { verdict: 'unknown', detail: 'could not read code' };
+
+  const cheap = cheapVerdict({ root, code, headSha, shortSha, range });
+  if (cheap) return cheap;
+  if (!llmBudget) return verifyWithLlm({ root, range, headSha, shortSha, code, core });
+  if (llmBudget.used >= llmBudget.max) {
     return { verdict: 'skipped', detail: 'LLM verification budget exhausted' };
   }
-  if (llmBudget) llmBudget.used += 1;
+  llmBudget.used += 1;
   return verifyWithLlm({ root, range, headSha, shortSha, code, core });
 }
 
