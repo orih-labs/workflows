@@ -89,6 +89,10 @@ function walkthroughRequested(env, currentBody) {
     && !currentBody.includes(WALKTHROUGH_MARKER);
 }
 
+function stripWalkthrough(text) {
+  return String(text).replace(/^```(?:markdown|md)?\s*/i, '').trim().replace(/```$/, '').trim();
+}
+
 async function buildWalkthrough({ github, core, env, owner, repo, prNumber }) {
   try {
     const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
@@ -114,7 +118,7 @@ async function buildWalkthrough({ github, core, env, owner, repo, prNumber }) {
       files: buildFileContext(files),
     });
     let walkthrough = await callLlm({ env, systemPrompt, userPrompt, temperature: 0.2, core });
-    walkthrough = walkthrough.replace(/^```(?:markdown|md)?\s*/i, '').trim().replace(/```$/, '').trim();
+    walkthrough = stripWalkthrough(walkthrough);
     if (!walkthrough) return '';
     if (!/^##\s/m.test(walkthrough)) walkthrough = `## 📝 Walkthrough\n\n${walkthrough}`;
     return `${WALKTHROUGH_MARKER}\n${walkthrough.slice(0, 6000)}`;
@@ -397,3 +401,5 @@ module.exports = async ({ github, context, core }) => {
   // A failed update leaves the in-progress placeholder in place; do not react as success.
   await addFinalReaction(finalReaction(finalized, ocrSuccess, stopReason, counts));
 };
+
+module.exports.stripWalkthrough = stripWalkthrough;

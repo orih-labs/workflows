@@ -3,6 +3,7 @@ const assert = require('node:assert');
 
 const enhance = require('../enhance-inline-comments.cjs');
 const learn = require('../learn-from-coderabbit.cjs');
+const statusFinalize = require('../status-finalize.cjs');
 const { stripTrailingSlashes } = require('../lib/llm.cjs');
 
 // Behavior parity checks for the S8786 rewrites: the old regex is the oracle on safe inputs.
@@ -45,6 +46,18 @@ test('stripTrailingSlashes trims every trailing slash only', () => {
   assert.equal(stripTrailingSlashes('https://llm.test/v1'), 'https://llm.test/v1');
   assert.equal(stripTrailingSlashes('///'), '');
   assert.equal(stripTrailingSlashes(''), '');
+});
+
+test('stripWalkthrough strips one fenced wrapper and surrounding whitespace', () => {
+  const cases = [
+    ['```markdown\n## W\n\nBody\n```', '## W\n\nBody'],
+    ['```md\n## W\n```   ', '## W'],
+    ['```\n## W\n```\n', '## W'],
+    ['## W\n\nBody', '## W\n\nBody'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(statusFinalize.stripWalkthrough(input), expected, input);
+  }
 });
 
 test('parseRules accepts fenced and bare json with trailing whitespace', () => {
