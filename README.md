@@ -4,7 +4,7 @@ This repository hosts reusable GitHub Actions workflows for the `orih-labs` orga
 
 It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
 
-- **`open-code-review.yml`** (`alibaba/open-code-review`): incremental, sticky-summary, auto-resolving PR reviewer tuned for **OpenCode Go (`deepseek-v4.1-flash`)** with `thinking: disabled` and `x-opencode-session`.
+- **`open-code-review.yml`** (`alibaba/open-code-review`): incremental, sticky-summary, auto-resolving PR reviewer tuned for **OpenCode Go (`deepseek-v4.1-flash`)** with `thinking: disabled`, `x-opencode-session`, automatic resolution replies explaining why outdated threads were closed, and `auto_approve_when_clean` (default `"true"`).
 - **CodeRabbit clean gate**: once OCR finishes with zero findings, automatically posts `@coderabbitai review` (using optional human PAT `CODERABBIT_TRIGGER_TOKEN`) or posts a manual trigger reminder.
 - **`learn-from-coderabbit.yml`**: listens for `coderabbitai[bot]` reviews across any org repository, distills new reusable rules with `deepseek-v4.1-flash`, and opens a PR in **`orih-labs/workflows`** updating [`rules/global-learnings.md`](rules/global-learnings.md) and [`rules/global-rule.json`](rules/global-rule.json) — which `open-code-review.yml` merges automatically on every future PR across the organization.
 
@@ -84,7 +84,8 @@ CodeRabbit does not support loading `.coderabbit.yaml` from a separate central r
 PR opened / updated (non-draft, non-bot)
   └─ OpenCodeReview runs (deepseek-v4.1-flash, OpenCode Go, thinking disabled)
        ├─ Findings posted? -> Fix them & push (OCR runs incrementally & auto-resolves fixed threads)
-       └─ 0 findings?      -> Posts "@coderabbitai review" (if CODERABBIT_TRIGGER_TOKEN is set)
+       └─ 0 findings?      -> Auto-approves PR (auto_approve_when_clean: "true") and
+                              posts "@coderabbitai review" (if CODERABBIT_TRIGGER_TOKEN is set)
                               or posts a reminder to trigger CodeRabbit manually
                                 └─ CodeRabbit posts review (coderabbitai[bot])
                                      └─ learn-from-coderabbit.yml extracts new reusable rules

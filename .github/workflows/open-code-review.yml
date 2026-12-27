@@ -73,6 +73,11 @@ on:
         required: false
         type: string
         default: "true"
+      auto_approve_when_clean:
+        description: "When OCR finishes with 0 findings and 0 failed comments, submit an APPROVE review under the bot identity"
+        required: false
+        type: string
+        default: "true"
       coderabbit_command:
         description: "Comment posted to trigger CodeRabbit when OCR is clean"
         required: false
@@ -324,6 +329,135 @@ jobs:
           incremental: "true"
           checkpoint_range: "true"
           resolve_outdated: "true"
+
+      - name: Explain automatically resolved OCR threads
+        if: >-
+          success() &&
+          steps.ctx.outputs.pr_number != '' &&
+          steps.ocr.outputs.comments_resolved != '0' &&
+          steps.ocr.outputs.comments_resolved != ''
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const prNumber = Number(process.env.PR_NUMBER);
+            const { owner, repo } = context.repo;
+            const marker = '<!-- ocr-auto-resolve-note -->';
+
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            const headSha = pr.head.sha;
+            const shortSha = headSha.slice(0, 7);
+
+            let commitHeadline = '';
+            try {
+              const { data: commit } = await github.rest.repos.getCommit({ owner, repo, ref: headSha });
+              commitHeadline = (commit.commit.message || '').split('\n')[0].trim();
+            } catch (err) {
+              core.info(`Could not fetch commit message for ${shortSha}: ${err.message}`);
+            }
+
+            const query = `
+              query($owner: String!, $repo: String!, $pr: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $pr) {
+                    reviewThreads(first: 100) {
+                      nodes {
+                        id
+                        isResolved
+                        isOutdated
+                        first: comments(first: 1) {
+                          nodes {
+                            databaseId
+                            body
+                          }
+                        }
+                        last: comments(last: 1) {
+                          nodes {
+                            body
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            `;
+
+            const result = await github.graphql(query, { owner, repo, pr: prNumber });
+            const threads = result?.repository?.pullRequest?.reviewThreads?.nodes || [];
+
+            const reason = commitHeadline
+              ? `Resolved automatically: the referenced lines are outdated as of \`${shortSha}\` (${commitHeadline}).`
+              : `Resolved automatically: the referenced lines are outdated as of \`${shortSha}\`.`;
+            const body = `${marker}\n${reason}`;
+
+            let replied = 0;
+            for (const thread of threads) {
+              if (!thread.isResolved || !thread.isOutdated) continue;
+              const firstComment = thread.first?.nodes?.[0];
+              const lastComment = thread.last?.nodes?.[0];
+              if (!firstComment || !firstComment.databaseId) continue;
+              // Only reply to threads created by OpenCodeReview
+              if (!firstComment.body || !firstComment.body.includes('<!-- ocr-')) continue;
+              // Avoid duplicate resolution replies
+              if (lastComment && lastComment.body && lastComment.body.includes(marker)) continue;
+
+              await github.rest.pulls.createReplyForReviewComment({
+                owner,
+                repo,
+                pull_number: prNumber,
+                comment_id: firstComment.databaseId,
+                body,
+              });
+              replied += 1;
+            }
+            core.info(`Posted resolution explanation on ${replied} resolved OCR thread(s).`);
+
+      - name: Auto-approve PR when OCR is clean
+        if: >-
+          success() &&
+          inputs.auto_approve_when_clean == 'true' &&
+          steps.ocr.outputs.comments_total == '0' &&
+          (steps.ocr.outputs.comments_failed == '0' || steps.ocr.outputs.comments_failed == '') &&
+          steps.ctx.outputs.pr_number != ''
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const prNumber = Number(process.env.PR_NUMBER);
+            const { owner, repo } = context.repo;
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+            const headSha = pr.head.sha;
+            const marker = '<!-- ocr-auto-approve -->';
+
+            // Avoid duplicate approvals for the same commit
+            const reviews = await github.paginate(github.rest.pulls.listReviews, {
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100,
+            });
+            const alreadyApproved = reviews.some(
+              (r) => r.state === 'APPROVED' && r.commit_id === headSha && r.body && r.body.includes(marker)
+            );
+            if (alreadyApproved) {
+              core.info(`PR #${prNumber} is already auto-approved for commit ${headSha.slice(0, 7)}; skipping.`);
+              return;
+            }
+
+            await github.rest.pulls.createReview({
+              owner,
+              repo,
+              pull_number: prNumber,
+              commit_id: headSha,
+              event: 'APPROVE',
+              body: `${marker}\nApproved automatically by OpenCodeReview — no findings on \`${headSha.slice(0, 7)}\`.`,
+            });
+            core.info(`Auto-approved PR #${prNumber} for commit ${headSha.slice(0, 7)}.`);
 
       - name: Trigger CodeRabbit when OCR is clean
         if: >-

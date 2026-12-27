@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: "true"
+      auto_approve_when_clean:
+        description: "When OCR finishes with 0 findings and 0 failed comments, submit an APPROVE review under the bot identity"
+        required: false
+        type: string
+        default: "true"
       global_rules_repo:
         description: "Repository in the same org holding global OCR rules and receiving learned rules PRs"
         required: false
@@ -66,6 +71,7 @@ jobs:
       llm_model: ${{ inputs.llm_model }}
       effort: ${{ inputs.effort }}
       trigger_coderabbit_when_clean: ${{ inputs.trigger_coderabbit_when_clean }}
+      auto_approve_when_clean: ${{ inputs.auto_approve_when_clean }}
       global_rules_repo: ${{ inputs.global_rules_repo }}
     secrets: inherit
 
