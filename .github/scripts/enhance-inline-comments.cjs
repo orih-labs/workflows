@@ -6,7 +6,11 @@ function stripHtmlTags(text) {
   // Private-use sentinel built at runtime: no control-character escape in source.
   const sentinel = String.fromCharCode(0xe000);
   const code = [];
-  const masked = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (match) => `${sentinel}${code.push(match) - 1}${sentinel}`);
+  const masked = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (match) => {
+    const index = code.push(match) - 1;
+    return `${sentinel}${index}${sentinel}`;
+  });
+  // U+E000 is a private-use codepoint, not a regex metacharacter; fixed sentinel only.
   const restore = new RegExp(`${sentinel}(\\d+)${sentinel}`, 'g');
   return masked.replace(/<[^>]+>/g, '').replace(restore, (_, index) => code[index]);
 }
@@ -107,4 +111,7 @@ module.exports = async ({ github, context, core }) => {
   }
   core.info(`Enhanced ${updated} inline comment(s) from run ${runTag}, ${failed} failed.`);
   if (failed) core.warning(`Failed to enhance ${failed} inline comment(s); see warnings above.`);
+  if (updated === 0 && failed > 0) {
+    core.setFailed(`Could not enhance any of ${failed} inline comment(s) from run ${runTag}.`);
+  }
 };

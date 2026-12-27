@@ -184,7 +184,7 @@ function buildFailureHeader(runUrl) {
 }
 
 async function buildSuccessBody(ctx) {
-  const { env, currentBody, counts, elapsed, stopReason, validPreviousBody, runUrl, statusMarker, summaryMarker } = ctx;
+  const { env, currentBody, counts, elapsed, stopReason, validPreviousBody, runUrl, statusMarker, summaryMarker, core, ocrSuccess } = ctx;
   const header = buildSuccessHeader({ env, counts, elapsed, stopReason, runUrl });
   const extras = [];
   const stillPlaceholder = currentBody.includes(statusMarker);
@@ -196,7 +196,7 @@ async function buildSuccessBody(ctx) {
     else if ((env.LLM_PROTOCOL || 'openai').toLowerCase() !== 'openai') reason = 'llm_protocol is not openai';
     else if (!env.OPENCODE_AUTH_TOKEN) reason = 'OPENCODE_AUTH_TOKEN is unavailable';
     else if (!ocrSuccess) reason = 'the review did not succeed';
-    ctx.core.info(`Walkthrough skipped: ${reason}.`);
+    core.info(`Walkthrough skipped: ${reason}.`);
   }
   const rules = buildRulesDetails(env);
   if (rules) extras.push(rules);
@@ -309,6 +309,7 @@ module.exports = async ({ github, context, core }) => {
     validPreviousBody,
     walkthrough,
     walkthroughRequested: walkthroughWanted,
+    ocrSuccess,
     runUrl,
     statusMarker,
     runSummaryMarker,

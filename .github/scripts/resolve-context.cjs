@@ -134,7 +134,7 @@ async function resolveRules({ core, env, runnerTemp }) {
 }
 
 async function loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJson, core }) {
-  if (!pr || !owner || !headSha) return { chunks: [], totalBytes: 0 };
+  if (!pr || !owner || !repo || !headSha) return { chunks: [], totalBytes: 0 };
   const files = [];
   // Bounded to 5 pages (500 files): background discovery is best-effort context.
   for (let page = 1; page <= 5; page++) {
@@ -142,17 +142,21 @@ async function loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJ
     try {
       const filesResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}/files?per_page=100&page=${page}`, { headers: headersJson });
       if (!filesResp.ok) {
-        core.warning(`Could not list PR #${pr} files (HTTP ${filesResp.status}); using the files collected so far.`);
+        core.warning(`Could not list PR #${pr} files (HTTP ${filesResp.status}); stopping pagination.`);
         break;
       }
       pageFiles = await filesResp.json();
     } catch (err) {
-      core.warning(`Could not list PR #${pr} files page ${page} (${err.message}); using the files collected so far.`);
+      core.warning(`Could not list PR #${pr} files page ${page} (${err.message}); stopping pagination.`);
       break;
     }
     if (!Array.isArray(pageFiles)) break;
     files.push(...pageFiles);
     if (pageFiles.length < 100) break;
+  }
+  if (files.length === 0) {
+    core.warning(`No PR files listed for PR #${pr}; skipping referenced workflow background.`);
+    return { chunks: [], totalBytes: 0 };
   }
   const refs = await collectWorkflowRefs({ owner, repo, files, headSha, headersRaw });
   return loadWorkflowChunks({ owner, refs, headersRaw });
