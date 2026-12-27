@@ -78,7 +78,7 @@ function buildExplainPrompt(env, root, comment) {
     path: root.path,
     line: lineInfo,
     finding: clipField(String(root.body || '').replace(/<!--[\s\S]*?-->/g, ''), 4000),
-    diff_hunk: clipField(root.diff_hunk || '', 8000),
+    diff_hunk: String(root.diff_hunk || '').slice(0, 8000),
     reply: clipField(comment.body, 2000),
   });
   return { systemPrompt, userPrompt };

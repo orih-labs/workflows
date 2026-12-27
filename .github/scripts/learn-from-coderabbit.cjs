@@ -259,7 +259,7 @@ async function openLearningPrSafe({ core, branchPrefix, safeRepo, pr, args }) {
   try {
     return await openLearningPr(args);
   } catch (err) {
-    core.setFailed(`Failed to open the learning PR in ${args.owner}/${args.targetRepo} (branch ${branchPrefix}${safeRepo}-pr-${pr.number}): HTTP ${err.status || '?'} ${err.message}`);
+    core.setFailed(`Failed to open the learning PR in ${args.owner}/${args.targetRepo} (branch ${args.branchName}): HTTP ${err.status || '?'} ${err.message}`);
     return null;
   }
 }

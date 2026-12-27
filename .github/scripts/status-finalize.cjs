@@ -183,23 +183,22 @@ function buildFailureHeader(runUrl) {
   ].join('\n');
 }
 
-function walkthroughSkipReason({ env, currentBody, ocrSuccess }) {
+function walkthroughSkipReason({ env, currentBody }) {
   if (currentBody.includes(WALKTHROUGH_MARKER)) return 'the status comment already holds a walkthrough';
   if ((env.LLM_PROTOCOL || 'openai').toLowerCase() !== 'openai') return 'llm_protocol is not openai';
   if (!env.OPENCODE_AUTH_TOKEN) return 'OPENCODE_AUTH_TOKEN is unavailable';
-  if (!ocrSuccess) return 'the review did not succeed';
   return 'generation failed';
 }
 
 function buildExtras(ctx) {
-  const { env, currentBody, statusMarker, walkthrough, ocrSuccess, core } = ctx;
+  const { env, currentBody, statusMarker, walkthrough, core } = ctx;
   const extras = [];
   const stillPlaceholder = currentBody.includes(statusMarker);
   if (!stillPlaceholder) {
     if (walkthrough && !currentBody.includes(WALKTHROUGH_MARKER)) {
       extras.push(walkthrough);
-    } else if (env.WALKTHROUGH_ENABLED === 'true' && !walkthrough) {
-      core.info(`Walkthrough skipped: ${walkthroughSkipReason({ env, currentBody, ocrSuccess })}.`);
+    } else if (env.WALKTHROUGH_ENABLED === 'true') {
+      core.info(`Walkthrough skipped: ${walkthroughSkipReason({ env, currentBody })}.`);
     }
   }
   const rules = buildRulesDetails(env);
