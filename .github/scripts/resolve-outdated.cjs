@@ -16,6 +16,10 @@ async function listReviewThreads(github, { owner, repo, prNumber }) {
               comments(first: 100) {
                 nodes { databaseId body }
               }
+              # Tail page so a marker reply at the end of a long thread is still visible.
+              tail: comments(last: 100) {
+                nodes { databaseId body }
+              }
             }
           }
         }
@@ -27,7 +31,12 @@ async function listReviewThreads(github, { owner, repo, prNumber }) {
   do {
     const result = await github.graphql(query, { owner, repo, pr: prNumber, after });
     const connection = result?.repository?.pullRequest?.reviewThreads;
-    threads.push(...(connection?.nodes || []));
+    for (const thread of connection?.nodes || []) {
+      const head = thread.comments?.nodes || [];
+      const tail = thread.tail?.nodes || [];
+      const seen = new Set(head.map((c) => c.databaseId));
+      threads.push({ ...thread, comments: { nodes: head.concat(tail.filter((c) => !seen.has(c.databaseId))) } });
+    }
     if (!connection?.pageInfo?.hasNextPage) break;
     after = connection.pageInfo.endCursor;
   } while (after);
