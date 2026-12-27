@@ -97,7 +97,11 @@ PR opened / updated (non-draft, non-bot)
 ### Loop-Safety & Security Guards
 
 - `open-code-review.yml` skips draft PRs, bot PRs, fork PRs, and `chore/learn-coderabbit-*` branches.
-- Manual re-runs are allowed via `/ocr` or `/review` from `OWNER`, `MEMBER`, or `COLLABORATOR` only.
+- Manual commands (restricted to `OWNER`, `MEMBER`, or `COLLABORATOR`):
+  - `@orih review` — incremental review from the last checkpoint
+  - `@orih full review` — full review from merge-base (ignores checkpoint)
+  - `@orih resolve` — resolves outdated OCR threads and posts the reason
+  - `@orih approve` — approves the current PR commit under the bot identity
 - `learn-from-coderabbit.yml` fires only on `pull_request_review` (`submitted`) authored by `coderabbitai[bot]`, skips fork PRs, and skips `chore/learn-coderabbit-*` branches to prevent infinite loops.
 - Learning rules are **never** pushed directly to the default branch — every update arrives as a Conventional Commits PR (`chore(review): learn rules from coderabbit pr #<n>`).
 

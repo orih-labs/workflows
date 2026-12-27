@@ -120,7 +120,43 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ (inputs.global_rules_repo != '' && inputs.global_rules_repo != github.event.repository.name) && format('{0},{1}', github.event.repository.name, inputs.global_rules_repo) || github.event.repository.name }}
 
+      - name: Detect command mode
+        id: cmd
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          COMMENT_BODY: ${{ github.event.comment.body || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || '' }}
+        run: |
+          set -euo pipefail
+          mode="review"
+          checkpoint="true"
+          incremental="true"
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            case "$COMMENT_BODY" in
+              "@orih full review"*)
+                mode="full-review"
+                checkpoint="false"
+                incremental="false"
+                ;;
+              "@orih approve"*)
+                mode="approve"
+                ;;
+              "@orih resolve"*)
+                mode="resolve"
+                ;;
+              *)
+                mode="review"
+                ;;
+            esac
+          fi
+          echo "mode=${mode}" >> "$GITHUB_OUTPUT"
+          echo "checkpoint_range=${checkpoint}" >> "$GITHUB_OUTPUT"
+          echo "incremental=${incremental}" >> "$GITHUB_OUTPUT"
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
+        if: steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -128,6 +164,7 @@ jobs:
 
       - name: Resolve PR context, merged OCR rules, and OpenCode credentials
         id: ctx
+        if: steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review'
         shell: bash
         env:
           INPUT_LLM_URL: ${{ inputs.llm_url }}
@@ -139,7 +176,7 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
           REPO_ID: ${{ github.repository_id }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || '' }}
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
         run: |
           set -euo pipefail
 
@@ -306,6 +343,7 @@ jobs:
 
       - name: Run OpenCodeReview
         id: ocr
+        if: steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review'
         uses: alibaba/open-code-review@428089487c36fb6a6212076958ef53b389d25ff9 # main
         with:
           llm_url: ${{ inputs.llm_url }}
@@ -324,25 +362,33 @@ jobs:
           incremental_overlap_mode: ${{ inputs.incremental_overlap_mode }}
           route_severity_below: ${{ inputs.route_severity_below }}
           github_token: ${{ steps.app-token.outputs.token }}
-          pr_number: ${{ steps.ctx.outputs.pr_number }}
+          pr_number: ${{ steps.cmd.outputs.pr_number }}
           sticky_summary: "true"
-          incremental: "true"
-          checkpoint_range: "true"
+          incremental: ${{ steps.cmd.outputs.incremental }}
+          checkpoint_range: ${{ steps.cmd.outputs.checkpoint_range }}
           resolve_outdated: "true"
 
-      - name: Explain automatically resolved OCR threads
+      - name: Resolve and explain outdated OCR threads
         if: >-
           success() &&
-          steps.ctx.outputs.pr_number != '' &&
-          steps.ocr.outputs.comments_resolved != '0' &&
-          steps.ocr.outputs.comments_resolved != ''
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+          steps.cmd.outputs.pr_number != '' &&
+          (
+            steps.cmd.outputs.mode == 'resolve' ||
+            (
+              (steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review') &&
+              steps.ocr.outputs.comments_resolved != '0' &&
+              steps.ocr.outputs.comments_resolved != ''
+            )
+          )
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
+          COMMAND_MODE: ${{ steps.cmd.outputs.mode }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const prNumber = Number(process.env.PR_NUMBER);
+            const forceResolve = process.env.COMMAND_MODE === 'resolve';
             const { owner, repo } = context.repo;
             const marker = '<!-- ocr-auto-resolve-note -->';
 
@@ -393,14 +439,26 @@ jobs:
               : `Resolved automatically: the referenced lines are outdated as of \`${shortSha}\`.`;
             const body = `${marker}\n${reason}`;
 
+            let resolved = 0;
             let replied = 0;
             for (const thread of threads) {
-              if (!thread.isResolved || !thread.isOutdated) continue;
+              if (!thread.isOutdated) continue;
               const firstComment = thread.first?.nodes?.[0];
               const lastComment = thread.last?.nodes?.[0];
               if (!firstComment || !firstComment.databaseId) continue;
-              // Only reply to threads created by OpenCodeReview
+              // Only touch threads created by OpenCodeReview
               if (!firstComment.body || !firstComment.body.includes('<!-- ocr-')) continue;
+
+              if (forceResolve && !thread.isResolved) {
+                await github.graphql(
+                  `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }`,
+                  { id: thread.id }
+                );
+                resolved += 1;
+              } else if (!thread.isResolved) {
+                continue;
+              }
+
               // Avoid duplicate resolution replies
               if (lastComment && lastComment.body && lastComment.body.includes(marker)) continue;
 
@@ -413,22 +471,30 @@ jobs:
               });
               replied += 1;
             }
-            core.info(`Posted resolution explanation on ${replied} resolved OCR thread(s).`);
+            core.info(`Resolved ${resolved} outdated thread(s); posted explanation on ${replied} OCR thread(s).`);
 
       - name: Auto-approve PR when OCR is clean
         if: >-
           success() &&
-          inputs.auto_approve_when_clean == 'true' &&
-          steps.ocr.outputs.comments_total == '0' &&
-          (steps.ocr.outputs.comments_failed == '0' || steps.ocr.outputs.comments_failed == '') &&
-          steps.ctx.outputs.pr_number != ''
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+          steps.cmd.outputs.pr_number != '' &&
+          (
+            steps.cmd.outputs.mode == 'approve' ||
+            (
+              inputs.auto_approve_when_clean == 'true' &&
+              (steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review') &&
+              steps.ocr.outputs.comments_total == '0' &&
+              (steps.ocr.outputs.comments_failed == '0' || steps.ocr.outputs.comments_failed == '')
+            )
+          )
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
+          COMMAND_MODE: ${{ steps.cmd.outputs.mode }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const prNumber = Number(process.env.PR_NUMBER);
+            const isExplicit = process.env.COMMAND_MODE === 'approve';
             const { owner, repo } = context.repo;
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
             const headSha = pr.head.sha;
@@ -449,25 +515,30 @@ jobs:
               return;
             }
 
+            const approvalBody = isExplicit
+              ? `${marker}\nApproved on explicit \`@orih approve\` request for \`${headSha.slice(0, 7)}\`.`
+              : `${marker}\nApproved automatically by OpenCodeReview — no findings on \`${headSha.slice(0, 7)}\`.`;
+
             await github.rest.pulls.createReview({
               owner,
               repo,
               pull_number: prNumber,
               commit_id: headSha,
               event: 'APPROVE',
-              body: `${marker}\nApproved automatically by OpenCodeReview — no findings on \`${headSha.slice(0, 7)}\`.`,
+              body: approvalBody,
             });
-            core.info(`Auto-approved PR #${prNumber} for commit ${headSha.slice(0, 7)}.`);
+            core.info(`Approved PR #${prNumber} for commit ${headSha.slice(0, 7)}.`);
 
       - name: Trigger CodeRabbit when OCR is clean
         if: >-
           success() &&
           inputs.trigger_coderabbit_when_clean == 'true' &&
+          (steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review') &&
           steps.ocr.outputs.comments_total == '0' &&
-          steps.ctx.outputs.pr_number != ''
+          steps.cmd.outputs.pr_number != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          PR_NUMBER: ${{ steps.ctx.outputs.pr_number }}
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
           CODERABBIT_COMMAND: ${{ inputs.coderabbit_command }}
           HAS_TRIGGER_PAT: ${{ secrets.CODERABBIT_TRIGGER_TOKEN != '' }}
         with:

@@ -53,8 +53,10 @@ jobs:
         github.event.comment.user.type != 'Bot' &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
         (
-          startsWith(github.event.comment.body, '/ocr') ||
-          startsWith(github.event.comment.body, '/review')
+          startsWith(github.event.comment.body, '@orih review') ||
+          startsWith(github.event.comment.body, '@orih full review') ||
+          startsWith(github.event.comment.body, '@orih approve') ||
+          startsWith(github.event.comment.body, '@orih resolve')
         )
       )
     concurrency:
