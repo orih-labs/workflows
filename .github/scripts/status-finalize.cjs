@@ -16,6 +16,8 @@ const { addReaction, removeReaction } = require('./lib/reactions.cjs');
 const { callLlm } = require('./lib/llm.cjs');
 
 const WALKTHROUGH_MARKER = '<!-- ocr-walkthrough -->';
+// status-start / OCR summary / our own final block each stamp the run that owns the body.
+const RUN_OWNER_RE = /<!-- ocr-(?:status|summary|final)-run:([^ ]+) -->/;
 
 function outcomeLabel(value, successText) {
   if (value === 'success') return successText;
@@ -325,7 +327,10 @@ module.exports = async ({ github, context, core }) => {
   }
 
   let currentBody = comment.body || '';
-  if (!currentBody.includes(statusMarker) && !currentBody.includes(runSummaryMarker)) {
+  // A clean run's published summary carries no run marker at all: only a marker from a
+  // different run means someone newer owns the body.
+  const ownerMatch = currentBody.match(RUN_OWNER_RE);
+  if (ownerMatch && ownerMatch[1] !== runTag) {
     core.info('Review summary belongs to a newer run; leaving it untouched.');
     await cleanupReaction();
     return;
@@ -371,9 +376,11 @@ module.exports = async ({ github, context, core }) => {
     summaryMarker: SUMMARY_MARKER,
   };
 
-  const finalBody = ocrSuccess
+  const rawFinalBody = ocrSuccess
     ? await buildSuccessBody({ ...shared, counts, elapsed, stopReason })
     : buildFailureBody(shared);
+  // Inside the final block so injectAfterLeadingMarkers strips it on the next run.
+  const finalBody = rawFinalBody.replace(FINAL_MARKER_END, `<!-- ocr-final-run:${runTag} -->\n${FINAL_MARKER_END}`);
 
   const finalized = await finalizeComment({ github, core, owner, repo, commentId: comment.id, body: finalBody });
   await cleanupReaction();

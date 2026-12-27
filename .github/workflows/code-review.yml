@@ -72,12 +72,7 @@ jobs:
         github.event.issue.pull_request != null &&
         github.event.comment.user.type != 'Bot' &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-        (
-          startsWith(github.event.comment.body, '@orih review') ||
-          startsWith(github.event.comment.body, '@orih full') ||
-          startsWith(github.event.comment.body, '@orih approve') ||
-          startsWith(github.event.comment.body, '@orih resolve')
-        )
+        startsWith(github.event.comment.body, '@orih ')
       ) ||
       (
         github.event_name == 'pull_request_review_comment' &&
@@ -85,10 +80,7 @@ jobs:
         github.event.pull_request.head.repo.full_name == github.repository &&
         github.event.comment.user.type != 'Bot' &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-        (
-          startsWith(github.event.comment.body, '@orih resolve') ||
-          startsWith(github.event.comment.body, '@orih explain')
-        )
+        startsWith(github.event.comment.body, '@orih ')
       )
     concurrency:
       # Command runs get their own group per comment so they never cancel a review run.
