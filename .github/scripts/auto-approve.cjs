@@ -1,42 +1,58 @@
 const { botLogin } = require('./lib/bot.cjs');
 const { listUnresolvedOcrThreads, dismissBotApprovalsAt } = require('./lib/reopen.cjs');
 
+const APPROVAL_MARKER = '<!-- ocr-auto-approve -->';
+
+function isOwnApproval(review, headSha, expectedBotLogin) {
+  if (review.state !== 'APPROVED' || review.commit_id !== headSha) return false;
+  if (!review.body || !review.body.includes(APPROVAL_MARKER)) return false;
+  if (expectedBotLogin) {
+    return String((review.user && review.user.login) || '').toLowerCase() === expectedBotLogin;
+  }
+  return Boolean(review.user && review.user.type === 'Bot');
+}
+
+async function unresolvedCount(github, { owner, repo, prNumber, appSlug, core }) {
+  try {
+    const list = await listUnresolvedOcrThreads(github, { owner, repo, prNumber, appSlug });
+    return list.length;
+  } catch (err) {
+    core.warning(`Could not list review threads for PR #${prNumber}: ${err.message}; skipping approval.`);
+    return null;
+  }
+}
+
+function approvalBody(isExplicit, headSha) {
+  const short = headSha.slice(0, 7);
+  return isExplicit
+    ? `${APPROVAL_MARKER}\nApproved on explicit \`@orih approve\` request for \`${short}\`.`
+    : `${APPROVAL_MARKER}\nApproved automatically by OpenCodeReview — no findings on \`${short}\`.`;
+}
+
 module.exports = async ({ github, context, core }) => {
   const prNumber = Number(process.env.PR_NUMBER);
   if (!Number.isInteger(prNumber) || prNumber <= 0) {
     throw new Error(`Invalid PR_NUMBER: ${process.env.PR_NUMBER || '(empty)'}`);
   }
-  const isExplicit = process.env.COMMAND_MODE === 'approve';
   const { owner, repo } = context.repo;
   const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
   const headSha = pr.head.sha;
+  const shortSha = headSha.slice(0, 7);
   const reviewedSha = process.env.REVIEWED_HEAD_SHA || '';
-  const marker = '<!-- ocr-auto-approve -->';
 
   if (reviewedSha && headSha !== reviewedSha) {
-    core.warning(
-      `PR #${prNumber} head moved from ${reviewedSha.slice(0, 7)} to ${headSha.slice(0, 7)}; skipping approval.`
-    );
+    core.warning(`PR #${prNumber} head moved from ${reviewedSha.slice(0, 7)} to ${shortSha}; skipping approval.`);
     return;
   }
 
   // Approving with an unresolved OpenCodeReview thread in the PR would let a
   // resolved-but-still-reproducing finding slip past the gate.
   const appSlug = process.env.APP_SLUG || '';
-  let unresolved;
-  try {
-    unresolved = await listUnresolvedOcrThreads(github, { owner, repo, prNumber, appSlug });
-  } catch (err) {
-    core.warning(
-      `Could not list review threads for PR #${prNumber}: ${err.message}; skipping approval.`
-    );
-    return;
-  }
-  if (unresolved.length) {
+  const unresolved = await unresolvedCount(github, { owner, repo, prNumber, appSlug, core });
+  if (unresolved === null) return;
+  if (unresolved) {
     await dismissBotApprovalsAt({ github, owner, repo, prNumber, headSha, appSlug, core });
-    core.info(
-      `PR #${prNumber} has ${unresolved.length} unresolved OpenCodeReview thread(s); skipping approval.`
-    );
+    core.info(`PR #${prNumber} has ${unresolved} unresolved OpenCodeReview thread(s); skipping approval.`);
     return;
   }
 
@@ -49,24 +65,10 @@ module.exports = async ({ github, context, core }) => {
     pull_number: prNumber,
     per_page: 100,
   });
-  const alreadyApproved = reviews.some(
-    (r) =>
-      r.state === 'APPROVED' &&
-      r.commit_id === headSha &&
-      r.body &&
-      r.body.includes(marker) &&
-      (expectedBotLogin
-        ? String((r.user && r.user.login) || '').toLowerCase() === expectedBotLogin
-        : r.user && r.user.type === 'Bot')
-  );
-  if (alreadyApproved) {
-    core.info(`PR #${prNumber} is already auto-approved for commit ${headSha.slice(0, 7)}; skipping.`);
+  if (reviews.some((r) => isOwnApproval(r, headSha, expectedBotLogin))) {
+    core.info(`PR #${prNumber} is already auto-approved for commit ${shortSha}; skipping.`);
     return;
   }
-
-  const approvalBody = isExplicit
-    ? `${marker}\nApproved on explicit \`@orih approve\` request for \`${headSha.slice(0, 7)}\`.`
-    : `${marker}\nApproved automatically by OpenCodeReview — no findings on \`${headSha.slice(0, 7)}\`.`;
 
   await github.rest.pulls.createReview({
     owner,
@@ -74,7 +76,7 @@ module.exports = async ({ github, context, core }) => {
     pull_number: prNumber,
     commit_id: headSha,
     event: 'APPROVE',
-    body: approvalBody,
+    body: approvalBody(process.env.COMMAND_MODE === 'approve', headSha),
   });
-  core.info(`Approved PR #${prNumber} for commit ${headSha.slice(0, 7)}.`);
+  core.info(`Approved PR #${prNumber} for commit ${shortSha}.`);
 };

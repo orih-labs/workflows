@@ -69,45 +69,36 @@ function anchorEvidence(root, range) {
   return `the anchored code at \`${root.path}\` (${rangeLabel(range)}) is unchanged since \`${since}\``;
 }
 
-async function verifyFinding({ github, owner, repo, headSha, root, core }) {
-  if (!root || !headSha) return { verdict: 'unknown', detail: 'missing finding or head SHA' };
-  const range = lineRange(root);
-  const shortSha = String(headSha).slice(0, 7);
-
-  let oldFile = null;
-  let headFile = null;
-  if (root.path) {
-    try {
-      if (root.original_commit_id) {
-        oldFile = await readFileAt(github, { owner, repo, path: root.path, ref: root.original_commit_id });
-      }
-      headFile = await readFileAt(github, { owner, repo, path: root.path, ref: headSha });
-    } catch (err) {
-      core.warning(`Could not read ${root.path} for finding verification: ${err.message}`);
-      return { verdict: 'unknown', detail: 'could not read code' };
-    }
+async function loadCode(github, { owner, repo, root, headSha, core }) {
+  if (!root.path) return { oldFile: null, headFile: null };
+  try {
+    const oldFile = root.original_commit_id
+      ? await readFileAt(github, { owner, repo, path: root.path, ref: root.original_commit_id })
+      : null;
+    const headFile = await readFileAt(github, { owner, repo, path: root.path, ref: headSha });
+    return { oldFile, headFile };
+  } catch (err) {
+    core.warning(`Could not read ${root.path} for finding verification: ${err.message}`);
+    return null;
   }
+}
 
-  const oldSlice = sliceLines(oldFile, range);
-  const headSlice = sliceLines(headFile, range);
-  if (oldSlice.trim() && oldSlice === headSlice) {
-    return {
-      verdict: 'still present',
-      source: 'anchor',
-      headSha,
-      shortSha,
-      range,
-      evidence: anchorEvidence(root, range),
-    };
-  }
+function codeForPrompt(slice, file, limit) {
+  if (file == null) return null;
+  return slice.trim() ? slice : file.slice(0, limit);
+}
 
-  const oldCode = oldFile == null ? null : (oldSlice.trim() ? oldSlice : oldFile.slice(0, 4000));
-  const newCode = headFile == null ? null : (headSlice.trim() ? headSlice : headFile.slice(0, 6000));
+function stillPresentEvidence(root, range) {
+  const where = root.path ? `\`${root.path}\`${range ? ` (${rangeLabel(range)})` : ''}` : 'the PR';
+  return `the finding still applies to ${where} at the current head`;
+}
+
+async function verifyWithLlm({ root, range, headSha, shortSha, code, core }) {
   const { systemPrompt, userPrompt } = buildVerifyPrompt({
     root,
     range,
-    oldCode,
-    newCode,
+    oldCode: codeForPrompt(sliceLines(code.oldFile, range), code.oldFile, 4000),
+    newCode: codeForPrompt(sliceLines(code.headFile, range), code.headFile, 6000),
     headFileMissing: !root.path,
   });
 
@@ -120,21 +111,34 @@ async function verifyFinding({ github, owner, repo, headSha, root, core }) {
 
   const verdict = parseVerdict(answer);
   if (verdict === 'still present') {
-    const where = root.path ? `\`${root.path}\`${range ? ` (${rangeLabel(range)})` : ''}` : 'the PR';
-    return {
-      verdict,
-      source: 'llm',
-      headSha,
-      shortSha,
-      range,
-      evidence: `the finding still applies to ${where} at the current head`,
-    };
+    return { verdict, source: 'llm', headSha, shortSha, range, evidence: stillPresentEvidence(root, range) };
   }
   if (verdict === 'resolved') return { verdict, source: 'llm', headSha, shortSha, range };
   return {
     verdict: 'unknown',
     detail: String(answer || '').trim() ? 'ambiguous LLM verdict' : 'empty LLM answer',
   };
+}
+
+async function verifyFinding({ github, owner, repo, headSha, root, core }) {
+  if (!root || !headSha) return { verdict: 'unknown', detail: 'missing finding or head SHA' };
+  const range = lineRange(root);
+  const shortSha = String(headSha).slice(0, 7);
+  const code = await loadCode(github, { owner, repo, root, headSha, core });
+  if (!code) return { verdict: 'unknown', detail: 'could not read code' };
+
+  const oldSlice = sliceLines(code.oldFile, range);
+  if (oldSlice.trim() && oldSlice === sliceLines(code.headFile, range)) {
+    return {
+      verdict: 'still present',
+      source: 'anchor',
+      headSha,
+      shortSha,
+      range,
+      evidence: anchorEvidence(root, range),
+    };
+  }
+  return verifyWithLlm({ root, range, headSha, shortSha, code, core });
 }
 
 module.exports = { parseVerdict, lineRange, rangeLabel, sliceLines, verifyFinding };

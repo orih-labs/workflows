@@ -71,13 +71,9 @@ async function listUnresolvedOcrThreads(github, { owner, repo, prNumber, appSlug
   return unresolved;
 }
 
-async function dismissBotApprovalsAt({ github, owner, repo, prNumber, headSha, appSlug, core }) {
-  const expected = botLogin(appSlug);
-  if (!expected) return 0;
-  let dismissed = 0;
-  let reviews;
+async function fetchReviews(github, { owner, repo, prNumber, core }) {
   try {
-    reviews = await github.paginate(github.rest.pulls.listReviews, {
+    return await github.paginate(github.rest.pulls.listReviews, {
       owner,
       repo,
       pull_number: prNumber,
@@ -85,24 +81,45 @@ async function dismissBotApprovalsAt({ github, owner, repo, prNumber, headSha, a
     });
   } catch (err) {
     core.warning(`Could not list reviews to dismiss stale approvals: ${err.message}`);
-    return 0;
+    return null;
   }
+}
+
+function isStaleApproval(review, expectedLogin, headSha) {
+  const isBot = String((review.user && review.user.login) || '').toLowerCase() === expectedLogin;
+  return (
+    review.state === 'APPROVED' &&
+    review.commit_id === headSha &&
+    isBot &&
+    String(review.body || '').includes(AUTO_APPROVE_MARKER)
+  );
+}
+
+async function dismissReview(github, { owner, repo, prNumber, review, core }) {
+  try {
+    await github.rest.pulls.dismissReview({
+      owner,
+      repo,
+      pull_number: prNumber,
+      review_id: review.id,
+      message: 'OpenCodeReview reopened a finding that still reproduces at this commit.',
+    });
+    return true;
+  } catch (err) {
+    core.warning(`Could not dismiss stale approval ${review.id}: ${err.message}`);
+    return false;
+  }
+}
+
+async function dismissBotApprovalsAt({ github, owner, repo, prNumber, headSha, appSlug, core }) {
+  const expected = botLogin(appSlug);
+  if (!expected) return 0;
+  const reviews = await fetchReviews(github, { owner, repo, prNumber, core });
+  if (!reviews) return 0;
+  let dismissed = 0;
   for (const review of reviews) {
-    const isBot = String((review.user && review.user.login) || '').toLowerCase() === expected;
-    if (review.state !== 'APPROVED' || review.commit_id !== headSha || !isBot) continue;
-    if (!String(review.body || '').includes(AUTO_APPROVE_MARKER)) continue;
-    try {
-      await github.rest.pulls.dismissReview({
-        owner,
-        repo,
-        pull_number: prNumber,
-        review_id: review.id,
-        message: 'OpenCodeReview reopened a finding that still reproduces at this commit.',
-      });
-      dismissed += 1;
-    } catch (err) {
-      core.warning(`Could not dismiss stale approval ${review.id}: ${err.message}`);
-    }
+    if (!isStaleApproval(review, expected, headSha)) continue;
+    if (await dismissReview(github, { owner, repo, prNumber, review, core })) dismissed += 1;
   }
   return dismissed;
 }
