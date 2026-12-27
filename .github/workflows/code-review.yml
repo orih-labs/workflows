@@ -1,0 +1,93 @@
+name: Code Review (Unified Reusable Workflow)
+
+on:
+  workflow_call:
+    inputs:
+      llm_url:
+        description: "OpenAI-compatible LLM endpoint URL (default: OpenCode Go)"
+        required: false
+        type: string
+        default: "https://opencode.ai/inference/go/openai/v1"
+      llm_model:
+        description: "Model ID for review and rule distillation (default: deepseek-v4.1-flash)"
+        required: false
+        type: string
+        default: "deepseek-v4.1-flash"
+      effort:
+        description: "OpenCodeReview effort preset (low, medium, high). Empty uses OCR default."
+        required: false
+        type: string
+        default: ""
+      trigger_coderabbit_when_clean:
+        description: "When OCR finishes with 0 findings, trigger @coderabbitai review (or post a manual trigger reminder)"
+        required: false
+        type: string
+        default: "true"
+      global_rules_repo:
+        description: "Repository in the same org holding global OCR rules and receiving learned rules PRs"
+        required: false
+        type: string
+        default: "workflows"
+
+permissions: {}
+
+jobs:
+  open-code-review:
+    name: OpenCodeReview
+    if: >-
+      (
+        github.event_name == 'pull_request' &&
+        !github.event.pull_request.draft &&
+        github.event.pull_request.user.type != 'Bot' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        !startsWith(github.event.pull_request.head.ref, 'chore/learn-coderabbit-')
+      ) ||
+      (
+        github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request != null &&
+        github.event.comment.user.type != 'Bot' &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+        (
+          startsWith(github.event.comment.body, '/ocr') ||
+          startsWith(github.event.comment.body, '/review')
+        )
+      )
+    concurrency:
+      group: open-code-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/open-code-review.yml
+    with:
+      llm_url: ${{ inputs.llm_url }}
+      llm_model: ${{ inputs.llm_model }}
+      effort: ${{ inputs.effort }}
+      trigger_coderabbit_when_clean: ${{ inputs.trigger_coderabbit_when_clean }}
+      global_rules_repo: ${{ inputs.global_rules_repo }}
+    secrets: inherit
+
+  learn:
+    name: Distill CodeRabbit Feedback
+    if: >-
+      github.event_name == 'pull_request_review' &&
+      github.event.review.user.login == 'coderabbitai[bot]' &&
+      (github.event.review.state == 'commented' || github.event.review.state == 'changes_requested') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.event.pull_request.head.ref, 'chore/learn-coderabbit-')
+    concurrency:
+      group: learn-from-coderabbit-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/learn-from-coderabbit.yml
+    with:
+      llm_url: ${{ inputs.llm_url }}
+      llm_model: ${{ inputs.llm_model }}
+      target_repo: ${{ inputs.global_rules_repo }}
+    secrets: inherit
