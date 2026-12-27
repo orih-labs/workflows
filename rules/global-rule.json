@@ -9,6 +9,51 @@
       "path": "**/*.ts",
       "rule": "When an operation resets round or session state, also reset any associated countdown timer so the new round does not inherit the previous round's expiry.",
       "merge_system_rule": true
+    },
+    {
+      "path": "**/*.cjs",
+      "rule": "When parsing user-supplied command text, exclude opposite-meaning words (for example, 'unapprove' or 'unresolve') from approval and resolution command matching.",
+      "merge_system_rule": true
+    },
+    {
+      "path": ".github/workflows/*.yml",
+      "rule": "When a workflow executes scripts from the repository, check out and select scripts from the workflow's merged revision rather than an arbitrary ref.",
+      "merge_system_rule": true
+    },
+    {
+      "path": ".github/workflows/*.yml",
+      "rule": "Do not place non-review commands in the same concurrency cancellation group as review jobs, so unrelated commands cannot cancel an in-progress review.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.cjs",
+      "rule": "Coordinate all writers of a shared sticky comment or summary so concurrent jobs cannot overwrite each other's updates.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.cjs",
+      "rule": "Paginate API list lookups (such as review-thread or comment queries) instead of assuming a single page contains all results.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.cjs",
+      "rule": "When requesting JSON from an LLM API, explicitly disable streaming before parsing the response.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.cjs",
+      "rule": "When constructing a multi-line finding range, use the finding's start line as the range start rather than the end line.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.cjs",
+      "rule": "When transforming markdown or HTML, preserve angle brackets inside inline code spans and fenced code blocks.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.cjs",
+      "rule": "Report a resolution or mutation as successful only after the underlying API mutation succeeds.",
+      "merge_system_rule": true
     }
   ]
 }
