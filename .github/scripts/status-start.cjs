@@ -12,22 +12,80 @@ const {
 } = require('./lib/summary.cjs');
 const { addReaction } = require('./lib/reactions.cjs');
 
+function statsLine(env) {
+  if (!env.PR_FILES) return '';
+  return ` · ${env.PR_FILES} file(s) (+${env.PR_ADDITIONS || '0'} −${env.PR_DELETIONS || '0'})`;
+}
+
+function buildStatusBody({ env, context, owner, repo, statusMarker, existingBody, previousBody }) {
+  const shortSha = (env.HEAD_SHA || '').slice(0, 7) || 'unknown';
+  const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
+  const modeLabel = env.MODE === 'full-review' ? 'Full review' : 'Incremental review';
+  const startedLine = env.EVENT_NAME === 'issue_comment'
+    ? '- [x] Command received'
+    : '- [x] Review started';
+  const backupMarker = embedPreviousSummary(previousBody);
+  return [
+    SUMMARY_MARKER,
+    statusMarker,
+    ...extractCheckpointMarkers(existingBody),
+    '',
+    '### 🔄 OpenCodeReview — reviewing PR',
+    '',
+    startedLine,
+    `- [x] Rules and context loaded — ${env.RULE_COUNT || '0'} rule(s)${statsLine(env)}`,
+    '- [ ] Reviewing changes…',
+    '- [ ] Publishing inline comments',
+    '- [ ] Final checks',
+    '',
+    `> ⏳ Mode: **${modeLabel}** · Commit: \`${shortSha}\` · [View logs](${runUrl})`,
+    ...(backupMarker ? ['', backupMarker] : []),
+  ].join('\n');
+}
+
+async function writeStatusComment({ github, core, owner, repo, prNumber, existing, body }) {
+  try {
+    const response = existing
+      ? await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body })
+      : await github.rest.issues.createComment({ owner, repo, issue_number: prNumber, body });
+    return response.data.id;
+  } catch (err) {
+    core.warning(`Could not write review progress comment: ${err.message}`);
+    return null;
+  }
+}
+
+async function addAckReaction({ github, core, owner, repo, env }) {
+  const commentId = Number(env.TRIGGER_COMMENT_ID || '0');
+  const kind = env.EVENT_NAME === 'pull_request_review_comment'
+    ? 'review_comment'
+    : env.EVENT_NAME === 'issue_comment'
+      ? 'issue_comment'
+      : '';
+  if (!commentId || !kind) return { kind: '', id: '' };
+  const id = await addReaction({ github, owner, repo, kind, commentId, content: 'eyes', core });
+  return { kind: id ? kind : '', id: id || '' };
+}
+
 module.exports = async ({ github, context, core }) => {
-  const prNumber = Number(process.env.PR_NUMBER);
+  const env = process.env;
+  const prNumber = Number(env.PR_NUMBER);
   const { owner, repo } = context.repo;
-  const appSlug = process.env.APP_SLUG || '';
-  const runTag = `${process.env.GITHUB_RUN_ID || context.runId}-${process.env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
+  const appSlug = env.APP_SLUG || '';
+  const runTag = `${env.GITHUB_RUN_ID || context.runId}-${env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
   const statusMarker = `${STATUS_PREFIX}${runTag} -->`;
   const startedAt = Date.now();
 
   let existing = null;
+  let lookupFailed = false;
   try {
     existing = await findSummaryComment(github, { owner, repo, prNumber, appSlug });
   } catch (err) {
+    lookupFailed = true;
     core.warning(`Could not look up the existing review summary: ${err.message}`);
   }
 
-  const previousPath = `${process.env.RUNNER_TEMP || os.tmpdir()}/ocr-previous-summary.md`;
+  const previousPath = `${env.RUNNER_TEMP || os.tmpdir()}/ocr-previous-summary.md`;
   const existingBody = existing ? existing.body || '' : '';
   // A placeholder left by a cancelled run may still carry a compact backup of
   // the previous final summary; prefer that over the placeholder itself.
@@ -37,84 +95,29 @@ module.exports = async ({ github, context, core }) => {
   if (previousBody.trim()) {
     fs.writeFileSync(previousPath, previousBody, 'utf8');
   } else if (fs.existsSync(previousPath)) {
+    // Leftover from an earlier step/attempt on this runner; status-finalize reads
+    // the same path, so keep it in sync with the comment we just read.
     fs.unlinkSync(previousPath);
   }
 
-  const checkpointMarkers = extractCheckpointMarkers(existingBody || previousBody);
-  const shortSha = (process.env.HEAD_SHA || '').slice(0, 7) || 'unknown';
-  const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
-  const modeLabel = process.env.MODE === 'full-review' ? 'Full review' : 'Incremental review';
-  const startedLine = process.env.EVENT_NAME === 'issue_comment'
-    ? '- [x] Command received'
-    : '- [x] Review started';
-
-  const backupMarker = embedPreviousSummary(previousBody);
-  const body = [
-    SUMMARY_MARKER,
-    statusMarker,
-    ...checkpointMarkers,
-    '',
-    '### 🔄 OpenCodeReview — reviewing PR',
-    '',
-    startedLine,
-    `- [x] Rules and context loaded — ${process.env.RULE_COUNT || '0'} rule(s) · ${process.env.PR_FILES || '0'} file(s) (+${process.env.PR_ADDITIONS || '0'} −${process.env.PR_DELETIONS || '0'})`,
-    '- [ ] Reviewing changes…',
-    '- [ ] Publishing inline comments',
-    '- [ ] Final checks',
-    '',
-    `> ⏳ Mode: **${modeLabel}** · Commit: \`${shortSha}\` · [View logs](${runUrl})`,
-    ...(backupMarker ? ['', backupMarker] : []),
-  ].join('\n');
-
-  let commentId = existing ? existing.id : null;
-  try {
-    if (existing) {
-      const { data } = await github.rest.issues.updateComment({
-        owner,
-        repo,
-        comment_id: existing.id,
-        body,
-      });
-      commentId = data.id;
-    } else {
-      const { data } = await github.rest.issues.createComment({
-        owner,
-        repo,
-        issue_number: prNumber,
-        body,
-      });
-      commentId = data.id;
-    }
-  } catch (err) {
-    core.warning(`Could not write review progress comment: ${err.message}`);
-  }
+  // A failed lookup must not publish a second sticky summary comment.
+  const commentId = lookupFailed
+    ? null
+    : await writeStatusComment({
+      github,
+      core,
+      owner,
+      repo,
+      prNumber,
+      existing,
+      body: buildStatusBody({ env, context, owner, repo, statusMarker, existingBody, previousBody }),
+    });
 
   core.setOutput('comment_id', commentId || '');
   core.setOutput('start_epoch', String(startedAt));
 
-  const triggerCommentId = Number(process.env.TRIGGER_COMMENT_ID || '0');
-  let reactionKind = '';
-  let reactionId = '';
-  if (triggerCommentId) {
-    reactionKind = process.env.EVENT_NAME === 'pull_request_review_comment'
-      ? 'review_comment'
-      : process.env.EVENT_NAME === 'issue_comment'
-        ? 'issue_comment'
-        : '';
-    if (reactionKind) {
-      reactionId = await addReaction({
-        github,
-        owner,
-        repo,
-        kind: reactionKind,
-        commentId: triggerCommentId,
-        content: 'eyes',
-        core,
-      });
-      if (!reactionId) reactionKind = '';
-    }
-  }
-  core.setOutput('reaction_kind', reactionKind);
-  core.setOutput('reaction_id', reactionId);
+  const reaction = await addAckReaction({ github, core, owner, repo, env });
+  core.setOutput('reaction_kind', reaction.kind);
+  core.setOutput('reaction_id', reaction.id);
   core.info(`Started review status for ${runTag}`);
 };
