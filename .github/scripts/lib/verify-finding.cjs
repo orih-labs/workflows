@@ -1,13 +1,25 @@
 const { callLlm } = require('./llm.cjs');
 
+const EDGE_LEAD = /[\s"'`*_]/;
+const EDGE_TRAIL = /[\s"'`*_.]/;
+
+// Same as replace(/^[\s"'`*_]+|[\s"'`*_.]+$/g, '') without the S8786 quadratic scan.
+function trimEdgeChars(text) {
+  let start = 0;
+  let end = text.length;
+  while (start < end && EDGE_LEAD.test(text[start])) start += 1;
+  while (end > start && EDGE_TRAIL.test(text[end - 1])) end -= 1;
+  return text.slice(start, end);
+}
+
 function parseVerdict(raw) {
-  const text = String(raw || '')
-    .replace(/```[a-z0-9_-]*\s*/gi, '')
-    .replace(/```/g, '')
-    .trim()
-    .replace(/^verdict\s*[:=-]\s*/i, '')
-    .replace(/^[\s"'`*_]+|[\s"'`*_.]+$/g, '')
-    .toLowerCase();
+  const text = trimEdgeChars(
+    String(raw || '')
+      .replace(/```[a-z0-9_-]*\s*/gi, '')
+      .replace(/```/g, '')
+      .trim()
+      .replace(/^verdict\s*[:=-]\s*/i, ''),
+  ).toLowerCase();
   if (/^still[\s_-]*present$/.test(text)) return 'still present';
   if (/^resolved$/.test(text)) return 'resolved';
   return 'unknown';
@@ -120,12 +132,17 @@ async function verifyWithLlm({ root, range, headSha, shortSha, code, core }) {
   };
 }
 
-async function verifyFinding({ github, owner, repo, headSha, root, core }) {
+async function verifyFinding({ github, owner, repo, headSha, root, core, llmBudget }) {
   if (!root || !headSha) return { verdict: 'unknown', detail: 'missing finding or head SHA' };
   const range = lineRange(root);
   const shortSha = String(headSha).slice(0, 7);
   const code = await loadCode(github, { owner, repo, root, headSha, core });
   if (!code) return { verdict: 'unknown', detail: 'could not read code' };
+
+  // Anchor file gone at head: the finding has no code left to apply to, no LLM needed.
+  if (root.path && code.headFile === null) {
+    return { verdict: 'resolved', source: 'missing-file', headSha, shortSha, range };
+  }
 
   // LLM-free only when the whole file is byte-identical at both refs: an unchanged anchor slice
   // can live in a file where the fix landed elsewhere (or lines shifted), so elsewise ask the LLM.
@@ -139,6 +156,10 @@ async function verifyFinding({ github, owner, repo, headSha, root, core }) {
       evidence: anchorEvidence(root, range),
     };
   }
+  if (llmBudget && llmBudget.used >= llmBudget.max) {
+    return { verdict: 'skipped', detail: 'LLM verification budget exhausted' };
+  }
+  if (llmBudget) llmBudget.used += 1;
   return verifyWithLlm({ root, range, headSha, shortSha, code, core });
 }
 

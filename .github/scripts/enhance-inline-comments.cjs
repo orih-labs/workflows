@@ -1,6 +1,36 @@
 const ENHANCEMENT_MARKER = '<!-- ocr-enhancements-v1 -->';
 const MAX_COMMENT_LENGTH = 64000;
 
+// Same result as text.replace(/<[^>]+>/g, '') without the S8786 quadratic scan.
+function stripTags(text) {
+  let out = '';
+  let i = 0;
+  for (;;) {
+    const lt = text.indexOf('<', i);
+    if (lt === -1) return out + text.slice(i);
+    if (text[lt + 1] === '>') {
+      out += text.slice(i, lt + 1);
+      i = lt + 1;
+      continue;
+    }
+    const gt = text.indexOf('>', lt + 1);
+    if (gt === -1) return out + text.slice(i);
+    out += text.slice(i, lt);
+    i = gt + 1;
+  }
+}
+
+// Same as text.split(/\n\s*\*\*Suggestion:\*\*/i)[0] without a backtracking regex.
+function beforeSuggestion(text) {
+  const marker = '**suggestion:**';
+  for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', nl + 1)) {
+    let end = nl + 1;
+    while (end < text.length && /\s/.test(text[end])) end += 1;
+    if (text.slice(end, end + marker.length).toLowerCase() === marker) return text.slice(0, nl);
+  }
+  return text;
+}
+
 function stripHtmlTags(text) {
   // Keep code spans and fenced blocks verbatim so `Promise<string>` survives.
   // Private-use sentinel built at runtime: no control-character escape in source.
@@ -12,7 +42,7 @@ function stripHtmlTags(text) {
   });
   // U+E000 is a private-use codepoint, not a regex metacharacter; fixed sentinel only.
   const restore = new RegExp(`${sentinel}(\\d+)${sentinel}`, 'g');
-  return masked.replace(/<[^>]+>/g, '').replace(restore, (_, index) => code[index]);
+  return stripTags(masked).replace(restore, (_, index) => code[index]);
 }
 
 function plainFinding(body) {
@@ -20,7 +50,7 @@ function plainFinding(body) {
   text = text.replace(/<!--[\s\S]*?-->/g, '');
   text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, '');
   text = text.split(/\n<details>/i)[0];
-  text = text.split(/\n\s*\*\*Suggestion:\*\*/i)[0];
+  text = beforeSuggestion(text);
   text = stripHtmlTags(text);
   text = text.replace(/^#+\s*/gm, '');
   text = text.replace(/\n{3,}/g, '\n\n').trim();
@@ -125,3 +155,6 @@ module.exports = async ({ github, context, core }) => {
     core.setFailed(`Could not enhance any of ${failed} inline comment(s) from run ${runTag}.`);
   }
 };
+
+module.exports.stripHtmlTags = stripHtmlTags;
+module.exports.plainFinding = plainFinding;

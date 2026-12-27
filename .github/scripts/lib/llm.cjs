@@ -56,8 +56,15 @@ function completionContent(data) {
   return String((data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '').trim();
 }
 
+// Same as replace(/\/+$/, '') without the S8786 quadratic scan.
+function stripTrailingSlashes(url) {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') end -= 1;
+  return url.slice(0, end);
+}
+
 async function callLlm({ env = process.env, systemPrompt, userPrompt, temperature = 0.2, core }) {
-  const llmUrl = String(env.LLM_URL || '').replace(/\/+$/, '');
+  const llmUrl = stripTrailingSlashes(String(env.LLM_URL || ''));
   if (!llmUrl) throw new Error('LLM_URL is not set');
   if (!env.OPENCODE_AUTH_TOKEN) throw new Error('OPENCODE_AUTH_TOKEN is not set');
 
@@ -95,4 +102,4 @@ async function callLlm({ env = process.env, systemPrompt, userPrompt, temperatur
   }
 }
 
-module.exports = { parseExtraHeaders, parseExtraBody, isOpenAiCompatible, timeoutSeconds, callLlm };
+module.exports = { parseExtraHeaders, parseExtraBody, isOpenAiCompatible, timeoutSeconds, stripTrailingSlashes, callLlm };

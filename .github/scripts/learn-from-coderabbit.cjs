@@ -64,7 +64,8 @@ function buildPrompts({ owner, sourceRepo, pr, learningsFile, ocrRulesFile, feed
 function parseRules(rawContent, core) {
   const cleaned = rawContent
     .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
+    .trim()
+    .replace(/```$/, '')
     .trim();
   let parsed;
   try {
@@ -356,3 +357,5 @@ module.exports = async ({ github, context, core }) => {
   await reportLearnings({ github, owner, sourceRepo, targetRepo, pr, learnPr, rules, ruleSummary, core });
   core.info(`Opened global learning PR: ${learnPr.html_url}`);
 };
+
+module.exports.parseRules = parseRules;
