@@ -4,7 +4,7 @@ const { callLlm } = require('./lib/llm.cjs');
 const START_MARKER = '<!-- ocr-learnings-added:start -->';
 const END_MARKER = '<!-- ocr-learnings-added:end -->';
 
-async function getRepoFile(github, owner, repoName, filePath, ref) {
+async function getRepoFile(github, core, owner, repoName, filePath, ref) {
   try {
     const { data } = await github.rest.repos.getContent({ owner, repo: repoName, path: filePath, ref });
     if (Array.isArray(data) || !data.content) return { exists: false, sha: null, text: '' };
@@ -15,6 +15,7 @@ async function getRepoFile(github, owner, repoName, filePath, ref) {
     };
   } catch (err) {
     if (err.status === 404) return { exists: false, sha: null, text: '' };
+    core.warning(`Could not read ${owner}/${repoName}/${filePath}@${ref} (HTTP ${err.status || '?'}): ${err.message}`);
     throw err;
   }
 }
@@ -245,7 +246,7 @@ module.exports = async ({ github, context, core }) => {
   const targetRepo = process.env.TARGET_REPO || sourceRepo;
   const pr = context.payload.pull_request;
   const review = context.payload.review;
-  if (!pr || !review) {
+  if (!pr || !review || !review.id) {
     core.info('Event does not contain pull_request and review payloads; skipping.');
     return;
   }
@@ -266,8 +267,8 @@ module.exports = async ({ github, context, core }) => {
   const targetDefaultBranch = targetInfo.default_branch;
   const learningsPath = process.env.LEARNINGS_PATH;
   const ocrRulesPath = process.env.OCR_RULES_PATH;
-  const learningsFile = await getRepoFile(github, owner, targetRepo, learningsPath, targetDefaultBranch);
-  const ocrRulesFile = await getRepoFile(github, owner, targetRepo, ocrRulesPath, targetDefaultBranch);
+  const learningsFile = await getRepoFile(github, core, owner, targetRepo, learningsPath, targetDefaultBranch);
+  const ocrRulesFile = await getRepoFile(github, core, owner, targetRepo, ocrRulesPath, targetDefaultBranch);
 
   const { systemPrompt, userPrompt } = buildPrompts({
     owner,
@@ -318,21 +319,27 @@ module.exports = async ({ github, context, core }) => {
   const commitMsg = `chore(review): learn global rules from ${sourceRepo} pr #${pr.number}`;
 
   const safeRepo = sourceRepo.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
-  const learnPr = await openLearningPr({
-    github,
-    owner,
-    targetRepo,
-    targetDefaultBranch,
-    branchName: `${branchPrefix}${safeRepo}-pr-${pr.number}-${context.runId}`,
-    learningsPath,
-    ocrRulesPath,
-    learningsFile,
-    ocrRulesFile,
-    updatedLearnings,
-    updatedOcrJson,
-    commitMsg,
-    body: buildPrBody({ owner, sourceRepo, pr, targetRepo, learningsPath, ocrRulesPath, rules, ruleSummary }),
-  });
+  let learnPr;
+  try {
+    learnPr = await openLearningPr({
+      github,
+      owner,
+      targetRepo,
+      targetDefaultBranch,
+      branchName: `${branchPrefix}${safeRepo}-pr-${pr.number}-${context.runId}`,
+      learningsPath,
+      ocrRulesPath,
+      learningsFile,
+      ocrRulesFile,
+      updatedLearnings,
+      updatedOcrJson,
+      commitMsg,
+      body: buildPrBody({ owner, sourceRepo, pr, targetRepo, learningsPath, ocrRulesPath, rules, ruleSummary }),
+    });
+  } catch (err) {
+    core.setFailed(`Failed to open the learning PR in ${owner}/${targetRepo} (branch ${branchPrefix}${safeRepo}-pr-${pr.number}): HTTP ${err.status || '?'} ${err.message}`);
+    return;
+  }
 
   await reportLearnings({ github, owner, sourceRepo, targetRepo, pr, learnPr, rules, ruleSummary, core });
   core.info(`Opened global learning PR: ${learnPr.html_url}`);

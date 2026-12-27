@@ -98,7 +98,8 @@ async function handleInlineResolve({ github, core, owner, repo, pr, comment, roo
     `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }`,
     { id: thread.id }
   );
-  await replyInThread(`<!-- ocr-command:resolve -->\n✅ Resolved on request of @${comment.user.login}.`);
+  const actor = (comment.user && comment.user.login) || 'unknown';
+  await replyInThread(`<!-- ocr-command:resolve -->\n✅ Resolved on request of @${actor}.`);
   await replaceReaction('+1');
   core.info(`Handled inline resolve command for thread ${thread.id}.`);
 }

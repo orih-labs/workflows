@@ -22,6 +22,8 @@ function extractPreviousSummary(body) {
   }
 }
 
+// Returns the newest comment written by this app that carries the summary marker;
+// later comments from other bots/users (including our own learning PR notes) are ignored.
 async function findSummaryComment(github, { owner, repo, prNumber, appSlug }) {
   const comments = await github.paginate(github.rest.issues.listComments, {
     owner,
