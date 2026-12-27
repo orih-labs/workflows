@@ -1,3 +1,14 @@
 {
-  "rules": []
+  "rules": [
+    {
+      "path": "**/*.yml",
+      "rule": "In workflow-level concurrency groups, include event eligibility in the group expression so rejected or ineligible events use a unique group (e.g., github.run_id) and cannot cancel active runs.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.yml",
+      "rule": "When triggering workflows from issue_comment events, explicitly resolve the target PR's base and head refs before invoking review actions; do not assume the reusable workflow derives them from the PR number.",
+      "merge_system_rule": true
+    }
+  ]
 }
