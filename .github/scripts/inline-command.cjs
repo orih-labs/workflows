@@ -1,6 +1,7 @@
 const { isOwnedOcrFindingRoot } = require('./lib/bot.cjs');
 const { addReaction, removeReaction } = require('./lib/reactions.cjs');
 const { isOpenAiCompatible, callLlm } = require('./lib/llm.cjs');
+const { verifyFinding } = require('./lib/verify-finding.cjs');
 
 async function findThreadForRoot(github, { owner, repo, prNumber, rootCommentId }) {
   const query = `
@@ -98,6 +99,20 @@ async function handleInlineResolve({ github, core, owner, repo, pr, comment, roo
     await replyInThread('<!-- ocr-command:resolve -->\nℹ️ This thread is already resolved.');
     await replaceReaction('+1');
     core.info(`Inline resolve command: thread ${thread.id} was already resolved.`);
+    return;
+  }
+  // Verify against the current head instead of trusting the resolve request:
+  // resolving a finding that still reproduces would hide it from the gate.
+  const headSha = pr.head && pr.head.sha;
+  const shortSha = String(headSha || '').slice(0, 7);
+  const result = await verifyFinding({ github, owner, repo, headSha, root, core });
+  if (result.verdict !== 'resolved') {
+    const message = result.verdict === 'still present'
+      ? `⚠️ Still present at \`${shortSha}\`: ${result.evidence}. The thread stays open.`
+      : `⚠️ Could not verify this finding at \`${shortSha}\` (${result.detail}); the thread stays open.`;
+    await replyInThread(`<!-- ocr-command:resolve -->\n${message}`);
+    await replaceReaction('confused');
+    core.info(`Inline resolve command: thread ${thread.id} left open (${result.verdict}).`);
     return;
   }
   // Confirm only after the mutation succeeded: a rejected resolve must not leave

@@ -2,18 +2,40 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const run = require('../inline-command.cjs');
 
+const HEAD_SHA = 'abcdef1234567890abcdef1234567890abcdef12';
+const OLD_SHA = '0123456789abcdef0123456789abcdef01234567';
+
 const rootComment = {
   id: 10,
   path: 'a.cjs',
   line: 3,
+  original_line: 3,
+  original_commit_id: OLD_SHA,
+  diff_hunk: '@@ -1,3 +1,3 @@\n a\n b\n-bad();\n+fixed();',
   body: '<!-- ocr-1-3-abc123 -->\nFinding text',
   user: { login: 'orih[bot]' },
 };
 
-function harness({ root = rootComment, threads = [], failResolve = false } = {}) {
+const OLD_CONTENT = 'const a = 1;\nconst b = 2;\nbad();\n';
+const NEW_CONTENT = 'const a = 1;\nconst b = 2;\nfixed();\n';
+
+function harness({
+  root = rootComment,
+  threads = [],
+  failResolve = false,
+  oldContent = OLD_CONTENT,
+  newContent = NEW_CONTENT,
+} = {}) {
   const calls = { replies: [], reactions: [], resolves: [] };
   const github = {
     rest: {
+      repos: {
+        getContent: async ({ ref }) => ({
+          data: {
+            content: Buffer.from(ref === OLD_SHA ? oldContent : newContent).toString('base64'),
+          },
+        }),
+      },
       pulls: {
         getReviewComment: async () => ({ data: root }),
         createReplyForReviewComment: async (payload) => {
@@ -45,7 +67,7 @@ function harness({ root = rootComment, threads = [], failResolve = false } = {})
     serverUrl: 'https://github.com',
     payload: {
       comment: { id: 20, in_reply_to_id: 10, user: { login: 'alice' }, body: '@orih resolve' },
-      pull_request: { number: 12 },
+      pull_request: { number: 12, head: { sha: HEAD_SHA } },
     },
   };
   const core = { info() {}, warning() {} };
@@ -67,18 +89,66 @@ function withEnv(vars, fn) {
   });
 }
 
+function withFetch(handler, fn) {
+  const prev = globalThis.fetch;
+  globalThis.fetch = handler;
+  return Promise.resolve(fn()).finally(() => {
+    globalThis.fetch = prev;
+  });
+}
+
+const llmAnswer = (content) => async () => ({
+  ok: true,
+  status: 200,
+  text: async () => JSON.stringify({ choices: [{ message: { content } }] }),
+});
+
+const LLM_ENV = {
+  LLM_URL: 'https://llm.test/v1',
+  OPENCODE_AUTH_TOKEN: 'test-token',
+  LLM_MODEL: 'test-model',
+};
+
 const thread = { id: 'T1', isResolved: false, comments: { nodes: [{ databaseId: 10 }] } };
 
-test('inline resolve replies and resolves the OCR thread', () =>
-  withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1' }, async () => {
-    const { github, context, core, calls } = harness({ threads: [thread] });
-    await run({ github, context, core });
-    assert.equal(calls.replies.length, 1);
-    assert.equal(calls.replies[0].comment_id, 10);
-    assert.match(calls.replies[0].body, /Resolved on request of @alice/);
-    assert.deepEqual(calls.resolves, ['T1']);
-    assert.deepEqual(calls.reactions.filter(([kind]) => kind === 'add').map(([, content]) => content), ['eyes', '+1']);
-  }));
+test('inline resolve verifies, then replies and resolves the OCR thread when fixed', () =>
+  withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1', ...LLM_ENV }, () =>
+    withFetch(llmAnswer('RESOLVED'), async () => {
+      const { github, context, core, calls } = harness({ threads: [thread] });
+      await run({ github, context, core });
+      assert.equal(calls.replies.length, 1);
+      assert.equal(calls.replies[0].comment_id, 10);
+      assert.match(calls.replies[0].body, /Resolved on request of @alice/);
+      assert.deepEqual(calls.resolves, ['T1']);
+      assert.deepEqual(calls.reactions.filter(([kind]) => kind === 'add').map(([, content]) => content), ['eyes', '+1']);
+    })));
+
+test('inline resolve on a still-present finding leaves the thread open and replies with evidence', () =>
+  withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1' }, () =>
+    withFetch(async () => {
+      throw new Error('LLM should not be called when the anchor is unchanged');
+    }, async () => {
+      const { github, context, core, calls } = harness({
+        threads: [thread],
+        newContent: OLD_CONTENT,
+      });
+      await run({ github, context, core });
+      assert.deepEqual(calls.resolves, []);
+      assert.equal(calls.replies.length, 1);
+      assert.match(calls.replies[0].body, /Still present at `abcdef1`/);
+      assert.match(calls.replies[0].body, /unchanged since `0123456`/);
+      assert.ok(calls.reactions.some(([kind, content]) => kind === 'add' && content === 'confused'));
+      assert.ok(!calls.reactions.some(([kind, content]) => kind === 'add' && content === '+1'));
+    })));
+
+test('inline resolve leaves the thread open when the LLM verdict is ambiguous', () =>
+  withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1', ...LLM_ENV }, () =>
+    withFetch(llmAnswer('maybe, hard to tell'), async () => {
+      const { github, context, core, calls } = harness({ threads: [thread] });
+      await run({ github, context, core });
+      assert.deepEqual(calls.resolves, []);
+      assert.match(calls.replies[0].body, /Could not verify this finding at `abcdef1`/);
+    })));
 
 test('inline commands ignore threads not started by OpenCodeReview', () =>
   withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1' }, async () => {
@@ -107,10 +177,11 @@ test('inline resolve posts a failure reply when the thread lookup finds nothing'
   }));
 
 test('inline resolve posts a failure reply when the resolve mutation fails', () =>
-  withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1' }, async () => {
-    const { github, context, core, calls } = harness({ threads: [thread], failResolve: true });
-    await run({ github, context, core });
-    assert.equal(calls.replies.length, 1);
-    assert.match(calls.replies[0].body, /Could not complete this command/);
-    assert.ok(calls.reactions.some(([kind, content]) => kind === 'add' && content === 'confused'));
-  }));
+  withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1', ...LLM_ENV }, () =>
+    withFetch(llmAnswer('RESOLVED'), async () => {
+      const { github, context, core, calls } = harness({ threads: [thread], failResolve: true });
+      await run({ github, context, core });
+      assert.equal(calls.replies.length, 1);
+      assert.match(calls.replies[0].body, /Could not complete this command/);
+      assert.ok(calls.reactions.some(([kind, content]) => kind === 'add' && content === 'confused'));
+    })));

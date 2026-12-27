@@ -190,7 +190,9 @@ jobs:
         if: >-
           steps.cmd.outputs.mode == 'review' ||
           steps.cmd.outputs.mode == 'full-review' ||
-          steps.cmd.outputs.mode == 'inline-explain'
+          steps.cmd.outputs.mode == 'inline-explain' ||
+          steps.cmd.outputs.mode == 'inline-resolve' ||
+          steps.cmd.outputs.mode == 'reopen'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           INPUT_LLM_URL: ${{ inputs.llm_url }}
@@ -395,6 +397,26 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
             await require(`${process.env.RUNNER_TEMP}/ocr-scripts/inline-command.cjs`)({ github, context, core });
+
+      - name: Re-check resolved OCR finding
+        id: reopen_resolved
+        if: steps.cmd.outputs.mode == 'reopen'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
+          THREAD_NODE_ID: ${{ github.event.thread.node_id || '' }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          LLM_URL: ${{ inputs.llm_url }}
+          LLM_MODEL: ${{ inputs.llm_model }}
+          LLM_PROTOCOL: ${{ inputs.llm_protocol }}
+          LLM_TIMEOUT: ${{ inputs.llm_timeout }}
+          LLM_EXTRA_BODY: ${{ inputs.llm_extra_body }}
+          LLM_EXTRA_HEADERS: ${{ steps.creds.outputs.extra_headers }}
+          LANGUAGE: ${{ inputs.language }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/reopen-resolved.cjs`)({ github, context, core });
 
       - name: Finalize review status comment
         id: review_status_finalize

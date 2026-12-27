@@ -42,4 +42,5 @@ test('mode outputs', () => {
     },
   );
   assert.equal(buildModeOutputs({ event: 'pull_request', body: '' }).mode, 'review');
+  assert.equal(buildModeOutputs({ event: 'pull_request_review_thread', body: '', prNumber: '42' }).mode, 'reopen');
 });

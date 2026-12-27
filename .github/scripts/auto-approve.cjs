@@ -1,4 +1,5 @@
 const { botLogin } = require('./lib/bot.cjs');
+const { listUnresolvedOcrThreads, dismissBotApprovalsAt } = require('./lib/reopen.cjs');
 
 module.exports = async ({ github, context, core }) => {
   const prNumber = Number(process.env.PR_NUMBER);
@@ -19,9 +20,29 @@ module.exports = async ({ github, context, core }) => {
     return;
   }
 
+  // Approving with an unresolved OpenCodeReview thread in the PR would let a
+  // resolved-but-still-reproducing finding slip past the gate.
+  const appSlug = process.env.APP_SLUG || '';
+  let unresolved;
+  try {
+    unresolved = await listUnresolvedOcrThreads(github, { owner, repo, prNumber, appSlug });
+  } catch (err) {
+    core.warning(
+      `Could not list review threads for PR #${prNumber}: ${err.message}; skipping approval.`
+    );
+    return;
+  }
+  if (unresolved.length) {
+    await dismissBotApprovalsAt({ github, owner, repo, prNumber, headSha, appSlug, core });
+    core.info(
+      `PR #${prNumber} has ${unresolved.length} unresolved OpenCodeReview thread(s); skipping approval.`
+    );
+    return;
+  }
+
   // Avoid duplicate approvals for the same commit, only counting reviews by
   // the bot identity that owns this workflow.
-  const expectedBotLogin = botLogin(process.env.APP_SLUG || '');
+  const expectedBotLogin = botLogin(appSlug);
   const reviews = await github.paginate(github.rest.pulls.listReviews, {
     owner,
     repo,
