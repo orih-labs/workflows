@@ -58,6 +58,16 @@ on:
         required: false
         type: string
         default: "latest"
+      incremental_overlap_mode:
+        description: "Incremental dedupe mode: legacy or inclusive_iou (default: inclusive_iou to reduce duplicate comments)"
+        required: false
+        type: string
+        default: "inclusive_iou"
+      route_severity_below:
+        description: "Route findings at-or-below this severity (critical, high, medium, low) from inline comments to the sticky summary"
+        required: false
+        type: string
+        default: "medium"
       trigger_coderabbit_when_clean:
         description: "When OCR finishes with 0 findings, trigger @coderabbitai review (or post a manual trigger reminder)"
         required: false
@@ -196,6 +206,99 @@ jobs:
           echo "rules_file=${rules_file}" >> "$GITHUB_OUTPUT"
           echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
 
+          # Fetch referenced same-org reusable workflows for background context so OCR can inspect them
+          bg_tmp="${RUNNER_TEMP}/ocr-background.txt"
+          : > "$bg_tmp"
+          if [ -n "$PR_NUMBER" ] && [ -n "$REPO_OWNER" ]; then
+            BG_OUT="$bg_tmp" node -e '
+              const fs = require("fs");
+              const owner = process.env.REPO_OWNER;
+              const repo = process.env.GITHUB_REPOSITORY.split("/")[1];
+              const pr = process.env.PR_NUMBER;
+              const token = process.env.APP_TOKEN;
+              const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.raw" };
+              const escapedOwner = owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+              async function main() {
+                const prResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}`, {
+                  headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+                });
+                const headSha = prResp.ok ? (await prResp.json()).head?.sha : null;
+
+                const filesResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}/files?per_page=100`, {
+                  headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+                });
+                if (!filesResp.ok) return;
+                const files = await filesResp.json();
+                const wfFiles = files
+                  .filter((f) => f.status !== "removed" && /^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/.test(f.filename))
+                  .slice(0, 10);
+
+                const refs = new Map();
+                const re = new RegExp(`uses:\\s*${escapedOwner}/([A-Za-z0-9._-]+)/(\\.github/workflows/[A-Za-z0-9._/-]+\\.ya?ml)@([A-Za-z0-9._-]+)`, "g");
+                for (const wf of wfFiles) {
+                  let text = "";
+                  if (fs.existsSync(wf.filename)) {
+                    text = fs.readFileSync(wf.filename, "utf8");
+                  } else if (headSha) {
+                    const wfResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${wf.filename}?ref=${encodeURIComponent(headSha)}`, { headers });
+                    if (wfResp.ok) text = await wfResp.text();
+                  }
+                  if (!text) continue;
+                  let m;
+                  while ((m = re.exec(text)) !== null) {
+                    const key = `${m[1]}/${m[2]}@${m[3]}`;
+                    refs.set(key, { r: m[1], p: m[2], s: m[3] });
+                  }
+                }
+
+                const chunks = [];
+                let totalBytes = 0;
+                const visited = new Set();
+                const queue = Array.from(refs.values());
+                while (queue.length > 0 && visited.size < 4 && totalBytes < 32000) {
+                  const item = queue.shift();
+                  const key = `${item.r}/${item.p}@${item.s}`;
+                  if (visited.has(key)) continue;
+                  visited.add(key);
+
+                  const resp = await fetch(`https://api.github.com/repos/${owner}/${item.r}/contents/${item.p}?ref=${encodeURIComponent(item.s)}`, { headers });
+                  if (!resp.ok) continue;
+                  const body = await resp.text();
+                  const slice = body.slice(0, Math.max(0, 32000 - totalBytes));
+                  if (!slice) break;
+                  chunks.push(`### Referenced reusable workflow: ${owner}/${key}\n\`\`\`yaml\n${slice}\n\`\`\``);
+                  totalBytes += slice.length;
+
+                  const localRe = /uses:\s*\.\/(\.github\/workflows\/[A-Za-z0-9._/-]+\.ya?ml)/g;
+                  let lm;
+                  while ((lm = localRe.exec(body)) !== null) {
+                    queue.push({ r: item.r, p: lm[1], s: item.s });
+                  }
+                }
+
+                if (chunks.length > 0) {
+                  const out = "Referenced organization reusable workflows (read from the exact pinned ref):\n\n" + chunks.join("\n\n");
+                  fs.writeFileSync(process.env.BG_OUT, out, "utf8");
+                  console.log(`Loaded ${chunks.length} referenced reusable workflow(s) into OCR background (${totalBytes} bytes).`);
+                }
+              }
+              main().catch((e) => console.log(`::warning::Failed to load reusable workflow background: ${e.message}`));
+            ' || true
+          fi
+
+          if [ -s "$bg_tmp" ]; then
+            delimiter="OCR_BG_$(date +%s%N)"
+            {
+              echo "background<<${delimiter}"
+              cat "$bg_tmp"
+              echo ""
+              echo "${delimiter}"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "background=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Run OpenCodeReview
         id: ocr
         uses: alibaba/open-code-review@428089487c36fb6a6212076958ef53b389d25ff9 # main
@@ -210,8 +313,11 @@ jobs:
           llm_timeout: ${{ inputs.llm_timeout }}
           language: ${{ inputs.language }}
           effort: ${{ inputs.effort }}
+          background: ${{ steps.ctx.outputs.background }}
           rule: ${{ steps.ctx.outputs.rules_file }}
           ocr_version: ${{ inputs.ocr_version }}
+          incremental_overlap_mode: ${{ inputs.incremental_overlap_mode }}
+          route_severity_below: ${{ inputs.route_severity_below }}
           github_token: ${{ steps.app-token.outputs.token }}
           pr_number: ${{ steps.ctx.outputs.pr_number }}
           sticky_summary: "true"
