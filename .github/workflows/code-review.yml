@@ -34,10 +34,10 @@ on:
         type: string
         default: ""
       scripts_ref:
-        description: "Git ref of orih-labs/workflows providing .github/scripts; should match the ref pinned in the caller's uses: line"
+        description: "Optional full 40-character commit SHA of orih-labs/workflows providing .github/scripts. Empty uses the commit of this workflow (job.workflow_sha), which matches the caller's pinned uses: ref. Branch and tag names are rejected."
         required: false
         type: string
-        default: "main"
+        default: ""
       trigger_coderabbit_when_clean:
         description: "When OCR finishes with 0 findings, trigger @coderabbitai review (or post a manual trigger reminder)"
         required: false
@@ -72,7 +72,12 @@ jobs:
         github.event.issue.pull_request != null &&
         github.event.comment.user.type != 'Bot' &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-        startsWith(github.event.comment.body, '@orih')
+        (
+          startsWith(github.event.comment.body, '@orih review') ||
+          startsWith(github.event.comment.body, '@orih full') ||
+          startsWith(github.event.comment.body, '@orih approve') ||
+          startsWith(github.event.comment.body, '@orih resolve')
+        )
       ) ||
       (
         github.event_name == 'pull_request_review_comment' &&
@@ -80,11 +85,15 @@ jobs:
         github.event.pull_request.head.repo.full_name == github.repository &&
         github.event.comment.user.type != 'Bot' &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-        startsWith(github.event.comment.body, '@orih')
+        (
+          startsWith(github.event.comment.body, '@orih resolve') ||
+          startsWith(github.event.comment.body, '@orih explain')
+        )
       )
     concurrency:
-      group: open-code-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'pull_request_review_comment' && 'inline' || 'review' }}
-      cancel-in-progress: ${{ github.event_name != 'pull_request_review_comment' }}
+      # Command runs get their own group per comment so they never cancel a review run.
+      group: open-code-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'pull_request' && 'review' || format('command-{0}', github.event.comment.id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
       issues: write

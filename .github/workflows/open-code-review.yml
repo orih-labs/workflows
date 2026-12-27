@@ -79,10 +79,10 @@ on:
         type: string
         default: "true"
       scripts_ref:
-        description: "Git ref of orih-labs/workflows providing .github/scripts; should match the ref pinned in the caller's uses: line"
+        description: "Optional full 40-character commit SHA of orih-labs/workflows providing .github/scripts. Empty uses the commit of this workflow (job.workflow_sha). Branch and tag names are rejected."
         required: false
         type: string
-        default: "main"
+        default: ""
       trigger_coderabbit_when_clean:
         description: "When OCR finishes with 0 findings, trigger @coderabbitai review (or post a manual trigger reminder)"
         required: false
@@ -135,11 +135,24 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ (inputs.global_rules_repo != '' && inputs.global_rules_repo != github.event.repository.name) && format('{0},{1}', github.event.repository.name, inputs.global_rules_repo) || github.event.repository.name }}
 
+      - name: Resolve workflow scripts commit
+        id: scripts
+        env:
+          INPUT_SCRIPTS_REF: ${{ inputs.scripts_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          ref="${INPUT_SCRIPTS_REF:-$WORKFLOW_SHA}"
+          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::scripts_ref must be a full 40-character commit SHA (got '${ref}')"
+            exit 1
+          fi
+          echo "sha=${ref}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout workflow scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: orih-labs/workflows
-          ref: ${{ inputs.scripts_ref }}
+          repository: ${{ job.workflow_repository || 'orih-labs/workflows' }}
+          ref: ${{ steps.scripts.outputs.sha }}
           path: .ocr-workflows
           sparse-checkout: .github/scripts
           persist-credentials: false

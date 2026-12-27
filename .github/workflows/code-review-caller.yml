@@ -20,6 +20,4 @@ jobs:
       pull-requests: write
       id-token: write
     uses: ./.github/workflows/code-review.yml
-    with:
-      scripts_ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'main' }}
     secrets: inherit

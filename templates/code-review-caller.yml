@@ -19,7 +19,7 @@ jobs:
       issues: write
       pull-requests: write
       id-token: write
+    # Scripts come from the same commit as this uses: line; pin a full commit SHA
+    # instead of @main once you have a tested revision.
     uses: orih-labs/workflows/.github/workflows/code-review.yml@main
-    with:
-      scripts_ref: main
     secrets: inherit

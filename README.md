@@ -51,7 +51,7 @@ All business logic lives in `.github/scripts/` as **JavaScript/Node.js (`.cjs`)*
 await require(`${process.env.RUNNER_TEMP}/ocr-scripts/status-start.cjs`)({ github, context, core });
 ```
 
-At job start, the workflow checks out `orih-labs/workflows` at `inputs.scripts_ref` (default `main`), copies `.github/scripts` into `$RUNNER_TEMP/ocr-scripts`, and removes the workspace copy so later `actions/checkout`/OCR steps cannot delete it. When a caller pins `uses: orih-labs/workflows/...@<sha>`, pass `scripts_ref: <same sha>` in the caller `with:` block to keep workflow and scripts on the same revision. The dogfood caller uses the PR head SHA for pull-request events.
+At job start, the workflow checks out `orih-labs/workflows` at the commit of the running workflow (`job.workflow_sha`, i.e. the caller's pinned `uses:` ref), validates that the ref is a full 40-character commit SHA, copies `.github/scripts` into `$RUNNER_TEMP/ocr-scripts`, and removes the workspace copy so later `actions/checkout`/OCR steps cannot delete it. There is no mutable default: an explicit `scripts_ref` must also be a full commit SHA, and branch or tag names are rejected before anything is staged, so PR-controlled content is never executed with the App token. Callers normally do not pass `scripts_ref` at all — pinning `uses: orih-labs/workflows/...@<sha>` is enough.
 
 Run the script tests locally with Node.js:
 
@@ -94,7 +94,7 @@ Configure these under **Organization Settings > Secrets and variables > Actions 
 
 ## 3. Enabling OpenCodeReview + CodeRabbit + Learn Loop
 
-Copy [`templates/code-review-caller.yml`](templates/code-review-caller.yml) to `.github/workflows/code-review.yml` in the target repository (25 lines total; all `if:` guards, `concurrency:` settings, and logic live centrally in `orih-labs/workflows`):
+Copy [`templates/code-review-caller.yml`](templates/code-review-caller.yml) to `.github/workflows/code-review.yml` in the target repository (22 lines total; all `if:` guards, `concurrency:` settings, and logic live centrally in `orih-labs/workflows`):
 
 ```bash
 cp templates/code-review-caller.yml /path/to/target-repo/.github/workflows/code-review.yml
@@ -112,7 +112,7 @@ CodeRabbit does not support loading `.coderabbit.yaml` from a separate central r
 - **`auto_approvals.enabled`**: `true` *(allows `@coderabbitai approve` / `@coderabbitai resolve`)*
 - **`auto_approvals.allow_author_approval`**: `true` *(allows PR authors to request approval on their own PRs)*
 
-> **Note for repos with `sha_pinning_required: true`:** replace both `@main` in the caller's `uses:` line and `scripts_ref: main` in its `with:` block with the same full 40-character commit SHA of `orih-labs/workflows`. All actions inside the reusable workflows are already pinned to full commit SHAs.
+> **Note for repos with `sha_pinning_required: true`:** replace `@main` in the caller's `uses:` line with a full 40-character commit SHA of `orih-labs/workflows`. The scripts checkout follows that same commit automatically; `scripts_ref` only exists as an explicit full-SHA override and rejects branch or tag names. All actions inside the reusable workflows are already pinned to full commit SHAs.
 
 ### How the Loop Works
 
@@ -133,7 +133,7 @@ PR opened / updated (non-draft, non-bot)
 ### Loop-Safety & Security Guards
 
 - `open-code-review.yml` skips draft PRs, bot PRs, fork PRs, and `chore/learn-coderabbit-*` branches.
-- Manual commands (restricted to `OWNER`, `MEMBER`, or `COLLABORATOR`; simple typos such as `aprove` or `reveiw` are tolerated):
+- Manual commands (restricted to `OWNER`, `MEMBER`, or `COLLABORATOR`; a comment must start with one of the recognized command prefixes below — other `@orih` mentions never start a command job):
   - `@orih review` — incremental review from the last checkpoint
   - `@orih full review` — full review from merge-base (ignores checkpoint and records a fresh one)
   - `@orih resolve` — resolves outdated OCR threads and posts the reason
@@ -152,7 +152,7 @@ PR opened / updated (non-draft, non-bot)
 - **Inline comment enhancements:** new inline comments from the current run receive a short footer with the `@orih explain` / `@orih resolve` hints and a collapsible “Prompt for AI agents” block containing path, line, finding context, and safety instructions.
 - **Walkthrough:** when `walkthrough` is `"true"` (default) and `llm_protocol` is `openai`, a concise LLM walkthrough (overview, grouped file table, change type, estimated review effort) is added to the sticky summary. Failure to generate it is non-fatal and leaves the OCR summary intact.
 - **Learnings transparency:** the completion summary lists the merged global/repo rules loaded for the run in a collapsed `Learnings used` section. When `learn-from-coderabbit.yml` opens a global learning PR, it appends a `Learnings added` section to the source PR's sticky summary (falling back to a top-level comment only if no OCR summary exists).
-- **Checkpoint and failure safety:** the progress comment preserves `<!-- ocr-checkpoint:v1 ... -->` markers so incremental ranges keep working, and embeds a compact backup of the previous summary so a cancelled run does not lose it. A same-head no-op restores the previous summary; failures restore the previous summary/checkpoint (or show an error with logs when there is none); an ownership marker prevents a cancelled/stale run from overwriting a newer run's comment. Auto-approval and CodeRabbit triggers are skipped when OCR reports `publication_stop_reason`, and inline commands use a separate concurrency group so they do not cancel an in-progress review.
+- **Checkpoint and failure safety:** the progress comment preserves `<!-- ocr-checkpoint:v1 ... -->` markers so incremental ranges keep working, and embeds a compact backup of the previous summary so a cancelled run does not lose it. A same-head no-op restores the previous summary; failures restore the previous summary/checkpoint (or show an error with logs when there is none); an ownership marker prevents a cancelled/stale run from overwriting a newer run's comment. Auto-approval and CodeRabbit triggers are skipped when OCR reports `publication_stop_reason`. `<code-review.yml>` concurrency: `pull_request` runs share the `review` group and cancel each other (`cancel-in-progress: true`), while every command invocation (issue comment or inline review comment) gets its own `command-<comment id>` group with `cancel-in-progress: false`, so commands never cancel a running review and are never cancelled by it.
 - **Limitations:** per-file progress is streamed to the workflow logs (`stream_progress: true`), not updated live inside the comment (the upstream OCR action reviews and publishes in one step). `@orih explain` and the LLM walkthrough require `llm_protocol: openai`; other protocols are skipped gracefully.
 
 ### Important Note on CodeRabbit Triggering
