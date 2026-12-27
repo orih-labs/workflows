@@ -1,11 +1,18 @@
 const ENHANCEMENT_MARKER = '<!-- ocr-enhancements-v1 -->';
 const MAX_COMMENT_LENGTH = 64000;
 
+function stripHtmlTags(text) {
+  // Keep code spans and fenced blocks verbatim so `Promise<string>` survives.
+  const code = [];
+  const masked = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (match) => `\u0000${code.push(match) - 1}\u0000`);
+  return masked.replace(/<[^>]+>/g, '').replace(/\u0000(\d+)\u0000/g, (_, index) => code[index]);
+}
+
 function plainFinding(body) {
   let text = String(body || '');
   text = text.replace(/<!--[\s\S]*?-->/g, '');
   text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, '');
-  text = text.replace(/<[^>]+>/g, '');
+  text = stripHtmlTags(text);
   text = text.split(/\n\s*\*\*Suggestion:\*\*/i)[0];
   text = text.split(/\n<details>/i)[0];
   text = text.replace(/^#+\s*/gm, '');

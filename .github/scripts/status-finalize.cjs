@@ -188,10 +188,9 @@ async function buildSuccessBody(ctx) {
   const header = buildSuccessHeader({ env, counts, elapsed, stopReason, runUrl });
   const extras = [];
   const stillPlaceholder = currentBody.includes(statusMarker);
-  if (!stillPlaceholder && walkthroughRequested(env, currentBody)) {
-    const walkthrough = await buildWalkthrough(ctx);
-    if (walkthrough) extras.push(walkthrough);
-  } else if (!stillPlaceholder && env.WALKTHROUGH_ENABLED === 'true') {
+  if (!stillPlaceholder && ctx.walkthrough) {
+    extras.push(ctx.walkthrough);
+  } else if (!stillPlaceholder && env.WALKTHROUGH_ENABLED === 'true' && !ctx.walkthroughRequested) {
     ctx.core.warning('Walkthrough skipped: llm_protocol is not openai or OPENCODE_AUTH_TOKEN is unavailable.');
   }
   const rules = buildRulesDetails(env);
@@ -258,7 +257,7 @@ module.exports = async ({ github, context, core }) => {
     return;
   }
 
-  const currentBody = comment.body || '';
+  let currentBody = comment.body || '';
   if (!currentBody.includes(statusMarker) && !currentBody.includes(runSummaryMarker)) {
     core.info('Review summary belongs to a newer run; leaving it untouched.');
     await cleanupReaction();
@@ -274,6 +273,26 @@ module.exports = async ({ github, context, core }) => {
   const elapsed = startEpoch ? Math.max(0, Math.round((Date.now() - startEpoch) / 1000)) : null;
   const ocrSuccess = env.OCR_OUTCOME === 'success';
   const counts = readCounts(env);
+
+  const walkthroughWanted = ocrSuccess
+    && !currentBody.includes(statusMarker)
+    && walkthroughRequested(env, currentBody);
+  const walkthrough = walkthroughWanted
+    ? await buildWalkthrough({ github, core, env, owner, repo, prNumber })
+    : '';
+
+  // Re-read right before writing: learn-from-coderabbit appends to this same
+  // comment without sharing a lock, so build against the latest body.
+  try {
+    const latest = await findSummaryComment(github, { owner, repo, prNumber, appSlug });
+    const latestBody = latest && latest.id === comment.id ? latest.body || '' : '';
+    if (latestBody.includes(statusMarker) || latestBody.includes(runSummaryMarker)) {
+      currentBody = latestBody;
+    }
+  } catch (err) {
+    core.warning(`Could not re-read review summary before finalizing: ${err.message}`);
+  }
+
   const shared = {
     env,
     github,
@@ -283,6 +302,8 @@ module.exports = async ({ github, context, core }) => {
     prNumber,
     currentBody,
     validPreviousBody,
+    walkthrough,
+    walkthroughRequested: walkthroughWanted,
     runUrl,
     statusMarker,
     runSummaryMarker,

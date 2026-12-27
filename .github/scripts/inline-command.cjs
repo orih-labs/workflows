@@ -86,17 +86,19 @@ async function handleInlineResolve({ github, core, owner, repo, pr, comment, roo
   });
   if (!thread) throw new Error('Could not locate the review thread for this comment.');
 
-  const replyBody = thread.isResolved
-    ? '<!-- ocr-command:resolve -->\nℹ️ This thread is already resolved.'
-    : `<!-- ocr-command:resolve -->\n✅ Resolved on request of @${comment.user.login}.`;
-  await replyInThread(replyBody);
-
-  if (!thread.isResolved) {
-    await github.graphql(
-      `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }`,
-      { id: thread.id }
-    );
+  if (thread.isResolved) {
+    await replyInThread('<!-- ocr-command:resolve -->\nℹ️ This thread is already resolved.');
+    await replaceReaction('+1');
+    core.info(`Inline resolve command: thread ${thread.id} was already resolved.`);
+    return;
   }
+  // Confirm only after the mutation succeeded: a rejected resolve must not leave
+  // a "Resolved on request" reply behind.
+  await github.graphql(
+    `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }`,
+    { id: thread.id }
+  );
+  await replyInThread(`<!-- ocr-command:resolve -->\n✅ Resolved on request of @${comment.user.login}.`);
   await replaceReaction('+1');
   core.info(`Handled inline resolve command for thread ${thread.id}.`);
 }

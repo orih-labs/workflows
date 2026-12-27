@@ -181,15 +181,20 @@ async function reportLearnings({ github, owner, sourceRepo, targetRepo, pr, lear
   const withoutOld = String(summaryComment.body || '')
     .replace(new RegExp(`${START_MARKER}[\\s\\S]*?${END_MARKER}\\n?`, 'g'), '')
     .trimEnd();
+  const LIMIT = 65000;
+  const shortSection = section('_Rule list omitted to fit the GitHub comment limit; see the learning PR._');
   let nextBody = `${withoutOld}\n\n${section(ruleSummary.slice(0, 4000))}\n`;
-  if (nextBody.length > 65000) {
-    nextBody = `${withoutOld}\n\n${section('_Rule list omitted to fit the GitHub comment limit; see the learning PR._')}\n`;
+  if (nextBody.length > LIMIT) {
+    // Keep the heading, markers and learning PR link; trim the older summary instead.
+    const room = Math.max(0, LIMIT - shortSection.length - 3);
+    nextBody = `${withoutOld.slice(0, room)}\n\n${shortSection}\n`;
+    core.warning(`Trimmed sticky summary to fit the GitHub comment limit while keeping the learning PR link.`);
   }
   await github.rest.issues.updateComment({
     owner,
     repo: sourceRepo,
     comment_id: summaryComment.id,
-    body: nextBody.slice(0, 65000),
+    body: nextBody.slice(0, LIMIT),
   });
   core.info(`Appended learnings to sticky summary comment ${summaryComment.id}.`);
 }
