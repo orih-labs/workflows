@@ -16,9 +16,10 @@ module.exports = async ({ github, context, core }) => {
   });
 
   const mode = process.env.MODE;
-  const failed = process.env.JOB_STATUS !== 'success' ||
-    (mode === 'resolve' && process.env.RESOLVE_OUTCOME === 'failure') ||
-    (mode === 'approve' && process.env.APPROVE_OUTCOME === 'failure');
+  const outcome = mode === 'resolve'
+    ? process.env.RESOLVE_OUTCOME
+    : process.env.APPROVE_OUTCOME;
+  const failed = process.env.JOB_STATUS !== 'success' || outcome !== 'success';
 
   await addReaction({
     github,

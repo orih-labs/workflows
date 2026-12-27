@@ -2,6 +2,25 @@ const { isSummaryComment } = require('./bot.cjs');
 
 const FINAL_MARKER = '<!-- ocr-final-status:start -->';
 const FINAL_MARKER_END = '<!-- ocr-final-status:end -->';
+const PREVIOUS_BACKUP_RE = /<!-- ocr-previous-summary:([A-Za-z0-9+/=]+) -->/;
+
+function embedPreviousSummary(previousBody) {
+  if (!String(previousBody || '').trim()) return '';
+  const encoded = Buffer.from(String(previousBody), 'utf8').toString('base64');
+  if (encoded.length > 56000) return '';
+  return `<!-- ocr-previous-summary:${encoded} -->`;
+}
+
+function extractPreviousSummary(body) {
+  const match = String(body || '').match(PREVIOUS_BACKUP_RE);
+  if (!match) return '';
+  try {
+    const decoded = Buffer.from(match[1], 'base64').toString('utf8');
+    return decoded.includes('<!-- ocr-summary -->') ? decoded : '';
+  } catch (err) {
+    return '';
+  }
+}
 
 async function findSummaryComment(github, { owner, repo, prNumber, appSlug }) {
   const comments = await github.paginate(github.rest.issues.listComments, {
@@ -46,4 +65,6 @@ module.exports = {
   findSummaryComment,
   leadingMarkerLines,
   injectAfterLeadingMarkers,
+  embedPreviousSummary,
+  extractPreviousSummary,
 };

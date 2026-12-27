@@ -1,10 +1,20 @@
+const KINDS = new Set(['issue_comment', 'review_comment']);
+
+function validateKind(kind) {
+  if (!KINDS.has(kind)) {
+    throw new Error(`Unsupported reaction target kind: ${kind || '(empty)'}`);
+  }
+}
+
 function reactionApi(github, kind) {
+  validateKind(kind);
   return kind === 'review_comment'
     ? github.rest.reactions.createForPullRequestReviewComment
     : github.rest.reactions.createForIssueComment;
 }
 
 function deleteReactionApi(github, kind) {
+  validateKind(kind);
   return kind === 'review_comment'
     ? github.rest.reactions.deleteForPullRequestReviewComment
     : github.rest.reactions.deleteForIssueComment;
@@ -32,4 +42,4 @@ async function removeReaction({ github, owner, repo, kind, commentId, reactionId
   }
 }
 
-module.exports = { addReaction, removeReaction };
+module.exports = { addReaction, removeReaction, validateKind };

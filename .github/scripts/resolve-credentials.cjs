@@ -13,6 +13,9 @@ async function exchangeOidc({ clientId, requestUrl, requestToken }) {
     throw new Error(`Failed to request GitHub OIDC token (${oidcResp.status}): ${text.slice(0, 300)}`);
   }
   const oidc = await oidcResp.json();
+  if (!oidc.value) {
+    throw new Error('GitHub OIDC token response did not include a value');
+  }
 
   const tokenResp = await fetch('https://opencode.ai/console/auth/oauth/token', {
     method: 'POST',
@@ -58,8 +61,9 @@ module.exports = async ({ core }) => {
     llmUrl.includes('opencode.ai/inference/go/') ||
     llmUrl.includes('opencode.ai/zen/go/')
   ) {
-    const suffix = process.env.PR_NUMBER || process.env.GITHUB_RUN_ID;
-    extraHeaders = `x-opencode-session=ses_${process.env.REPO_ID}_${suffix}`;
+    const suffix = process.env.PR_NUMBER || process.env.GITHUB_RUN_ID || 'run';
+    const repoId = process.env.REPO_ID || 'repository';
+    extraHeaders = `x-opencode-session=ses_${repoId}_${suffix}`;
   }
   core.setOutput('extra_headers', extraHeaders);
 };

@@ -2,6 +2,40 @@ const { isOwnedOcrFindingRoot } = require('./lib/bot.cjs');
 const { addReaction, removeReaction } = require('./lib/reactions.cjs');
 const { isOpenAiCompatible, callLlm } = require('./lib/llm.cjs');
 
+async function findThreadForRoot(github, { owner, repo, prNumber, rootCommentId }) {
+  const query = `
+    query($owner: String!, $repo: String!, $pr: Int!, $after: String) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $pr) {
+          reviewThreads(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id
+              isResolved
+              comments(first: 100) {
+                nodes { databaseId }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+  let after = null;
+  do {
+    const result = await github.graphql(query, { owner, repo, pr: prNumber, after });
+    const connection = result?.repository?.pullRequest?.reviewThreads;
+    const nodes = connection?.nodes || [];
+    const thread = nodes.find((item) =>
+      (item.comments?.nodes || []).some((node) => node.databaseId === rootCommentId)
+    );
+    if (thread) return thread;
+    if (!connection?.pageInfo?.hasNextPage) break;
+    after = connection.pageInfo.endCursor;
+  } while (after);
+  return null;
+}
+
 module.exports = async ({ github, context, core }) => {
   const { owner, repo } = context.repo;
   const mode = process.env.MODE;
@@ -19,7 +53,6 @@ module.exports = async ({ github, context, core }) => {
   };
 
   let reactionId = await addReaction({ ...reactionTarget, content: 'eyes' });
-
   const replaceReaction = async (content) => {
     await removeReaction({ ...reactionTarget, reactionId, core });
     reactionId = await addReaction({ ...reactionTarget, content });
@@ -39,6 +72,7 @@ module.exports = async ({ github, context, core }) => {
       rootId = root.in_reply_to_id;
     }
   } catch (err) {
+    root = undefined;
     core.warning(`Could not resolve review thread root: ${err.message}`);
   }
 
@@ -60,33 +94,12 @@ module.exports = async ({ github, context, core }) => {
 
   try {
     if (mode === 'inline-resolve') {
-      const query = `
-        query($owner: String!, $repo: String!, $pr: Int!) {
-          repository(owner: $owner, name: $repo) {
-            pullRequest(number: $pr) {
-              reviewThreads(first: 100) {
-                nodes {
-                  id
-                  isResolved
-                  comments(first: 100) {
-                    nodes { databaseId }
-                  }
-                }
-              }
-            }
-          }
-        }
-      `;
-      const result = await github.graphql(query, { owner, repo, pr: pr.number });
-      const threads =
-        (result &&
-          result.repository &&
-          result.repository.pullRequest &&
-          result.repository.pullRequest.reviewThreads &&
-          result.repository.pullRequest.reviewThreads.nodes) || [];
-      const thread = threads.find((item) =>
-        (item.comments && item.comments.nodes || []).some((node) => node.databaseId === root.id)
-      );
+      const thread = await findThreadForRoot(github, {
+        owner,
+        repo,
+        prNumber: pr.number,
+        rootCommentId: root.id,
+      });
       if (!thread) throw new Error('Could not locate the review thread for this comment.');
 
       const replyBody = thread.isResolved
@@ -111,10 +124,11 @@ module.exports = async ({ github, context, core }) => {
         await replaceReaction('confused');
         return;
       }
-      const lineNumber = root.line || root.original_line;
-      const lineInfo = lineNumber
-        ? `${lineNumber}${root.start_line ? `-${root.line || root.original_line}` : ''}`
-        : 'unknown';
+      const endLine = root.line || root.original_line;
+      const startLine = root.start_line || root.original_start_line;
+      const lineInfo = startLine && endLine && startLine !== endLine
+        ? `${startLine}-${endLine}`
+        : String(endLine || startLine || 'unknown');
       const question = String(comment.body || '').trim().slice(0, 2000);
       const finding = String(root.body || '').replace(/<!--[\s\S]*?-->/g, '').trim().slice(0, 4000);
       const diffHunk = String(root.diff_hunk || '').slice(0, 8000);
@@ -134,8 +148,12 @@ module.exports = async ({ github, context, core }) => {
         reply: question,
       });
       const answer = await callLlm({ env: process.env, systemPrompt, userPrompt, temperature: 0.2, core });
-      if (!answer) throw new Error('LLM returned an empty explanation.');
-      await replyInThread(`<!-- ocr-command:explain -->\n💡 **OpenCodeReview**\n\n${answer.slice(0, 8000)}`);
+      const safeAnswer = String(answer || '')
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .trim()
+        .slice(0, 8000);
+      if (!safeAnswer) throw new Error('LLM returned an empty explanation.');
+      await replyInThread(`<!-- ocr-command:explain -->\n💡 **OpenCodeReview**\n\n${safeAnswer}`);
       await replaceReaction('+1');
       core.info('Replied to inline explain command.');
       return;

@@ -10,9 +10,11 @@ const INLINE_COMMANDS = [
   ['explain', 'inline-explain'],
 ];
 
+/** Optimal string alignment distance: adjacent transpositions cost 1. */
 function distance(a, b) {
-  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
-  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  const dp = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(0));
+  for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
   for (let i = 1; i <= a.length; i++) {
     for (let j = 1; j <= b.length; j++) {
       dp[i][j] = Math.min(
@@ -20,20 +22,26 @@ function distance(a, b) {
         dp[i][j - 1] + 1,
         dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
       );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        dp[i][j] = Math.min(dp[i][j], dp[i - 2][j - 2] + 1);
+      }
     }
   }
   return dp[a.length][b.length];
 }
 
-function near(word, target, limit) {
-  return word === target || distance(word, target) <= limit;
+function near(word, target) {
+  if (!word || !target) return false;
+  if (word === target) return true;
+  if (word[0] !== target[0]) return false;
+  return distance(word, target) <= 1;
 }
 
 function parseCommand(text, allowed) {
-  const lower = String(text || '').toLowerCase();
-  const idx = lower.indexOf('@orih');
-  if (idx < 0) return null;
-  const rest = lower.slice(idx + 5).replace(/^[\s,:;!?.]+/, '');
+  const lower = String(text || '').trimStart().toLowerCase();
+  const mention = lower.match(/^@orih(?=$|[\s,:;!?.])/);
+  if (!mention) return null;
+  const rest = lower.slice('@orih'.length).replace(/^[\s,:;!?.]+/, '');
   const words = rest
     .split(/\s+/)
     .slice(0, 3)
@@ -44,14 +52,14 @@ function parseCommand(text, allowed) {
   if (
     allowed.some(([token]) => token === 'full-review') &&
     words.length >= 2 &&
-    near(words[0], 'full', 1) &&
-    near(words[1], 'review', 2)
+    near(words[0], 'full') &&
+    near(words[1], 'review')
   ) {
     return 'full-review';
   }
   for (const [token, mode] of allowed) {
     if (token === 'full-review') continue;
-    if (near(words[0], token, token.length >= 5 ? 2 : 1)) return mode;
+    if (near(words[0], token)) return mode;
   }
   return null;
 }
@@ -73,8 +81,8 @@ function buildModeOutputs({ event, body, prNumber, commentId }) {
     checkpoint_range: String(isReview),
     incremental: String(isReview && mode !== 'full-review'),
     full_review: String(mode === 'full-review'),
-    pr_number: prNumber || '',
-    trigger_comment_id: commentId || '',
+    pr_number: String(prNumber ?? ''),
+    trigger_comment_id: String(commentId ?? ''),
   };
 }
 

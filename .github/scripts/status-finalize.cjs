@@ -2,29 +2,31 @@ const {
   SUMMARY_MARKER,
   STATUS_PREFIX,
   SUMMARY_RUN_PREFIX,
-  isSummaryComment,
 } = require('./lib/bot.cjs');
 const {
   FINAL_MARKER,
   FINAL_MARKER_END,
   findSummaryComment,
   injectAfterLeadingMarkers,
+  leadingMarkerLines,
 } = require('./lib/summary.cjs');
 const { addReaction, removeReaction } = require('./lib/reactions.cjs');
 const { callLlm } = require('./lib/llm.cjs');
 
 module.exports = async ({ github, context, core }) => {
   const fs = require('fs');
+  const os = require('os');
   const prNumber = Number(process.env.PR_NUMBER);
   const { owner, repo } = context.repo;
   const appSlug = process.env.APP_SLUG || '';
   const summaryMarker = SUMMARY_MARKER;
-  const statusMarker = `${STATUS_PREFIX}${context.runId}-${context.runAttempt} -->`;
-  const runSummaryMarker = `${SUMMARY_RUN_PREFIX}${context.runId}-${context.runAttempt} -->`;
+  const runTag = `${process.env.GITHUB_RUN_ID || context.runId}-${process.env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
+  const statusMarker = `${STATUS_PREFIX}${runTag} -->`;
+  const runSummaryMarker = `${SUMMARY_RUN_PREFIX}${runTag} -->`;
   const finalMarker = FINAL_MARKER;
   const finalMarkerEnd = FINAL_MARKER_END;
   const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
-  const previousPath = `${process.env.RUNNER_TEMP}/ocr-previous-summary.md`;
+  const previousPath = `${process.env.RUNNER_TEMP || os.tmpdir()}/ocr-previous-summary.md`;
   const reactionKind = process.env.REACTION_KIND || '';
   const reactionId = process.env.REACTION_ID || '';
   const reactionCommentId = Number(process.env.TRIGGER_COMMENT_ID || '0');
@@ -90,6 +92,12 @@ const outcomeLabel = (value, successText) => {
   return 'skipped';
 };
 
+const placeholderMarkers = () =>
+  leadingMarkerLines(currentBody).join('\n') || [summaryMarker, statusMarker].join('\n');
+const savedPreviousBody = fs.existsSync(previousPath) ? fs.readFileSync(previousPath, 'utf8') : '';
+const validPreviousBody =
+  savedPreviousBody.trim() && !savedPreviousBody.includes(STATUS_PREFIX) ? savedPreviousBody : '';
+
 let finalBody;
 if (ocrSuccess) {
   const findingsLine = total === 0
@@ -123,7 +131,12 @@ if (ocrSuccess) {
   ) {
     try {
       const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
-      const { data: files } = await github.rest.pulls.listFiles({ owner, repo, pull_number: prNumber, per_page: 100 });
+      const files = await github.paginate(github.rest.pulls.listFiles, {
+        owner,
+        repo,
+        pull_number: prNumber,
+        per_page: 100,
+      });
       const fileContext = [];
       let budget = 30000;
       for (const file of files.slice(0, 80)) {
@@ -179,20 +192,8 @@ if (ocrSuccess) {
   }
 
   const block = [header, ...extras, finalMarkerEnd].join('\n\n');
-  const placeholderMarkers = () => {
-    const markers = [];
-    for (const line of currentBody.split('\n')) {
-      if (/^\s*<!--[^>]*-->\s*$/.test(line)) markers.push(line);
-      else break;
-    }
-    return markers.join('\n') || [summaryMarker, statusMarker].join('\n');
-  };
-
   if (stillPlaceholder) {
-    const previousBody = fs.existsSync(previousPath) ? fs.readFileSync(previousPath, 'utf8') : '';
-    const base = previousBody.trim() && !previousBody.includes('<!-- ocr-status-run:')
-      ? previousBody
-      : '';
+    const base = validPreviousBody;
     if (stopReason) {
       const stoppedHeader = [
         finalMarker,
@@ -213,22 +214,16 @@ if (ocrSuccess) {
         '',
         '- [x] No new changes since the last checkpoint — previous summary kept',
         `- [x] Approval: ${outcomeLabel(process.env.APPROVE_OUTCOME, 'approved')}`,
-        ...(process.env.OCR_RANGE_REASON ? [`- ℹ️ Range: \`${process.env.OCR_RANGE_SUMMARY || process.env.OCR_RANGE_REASON}\``] : []),
+        ...(process.env.OCR_RANGE_REASON && process.env.OCR_RANGE_REASON !== 'ok'
+          ? [`- ℹ️ Range: \`${process.env.OCR_RANGE_SUMMARY || process.env.OCR_RANGE_REASON}\``]
+          : []),
         '',
         `[View workflow logs](${runUrl})`,
         finalMarkerEnd,
       ].join('\n');
       finalBody = injectAfterLeadingMarkers(base, noChangeHeader);
     } else {
-      const leadingMarkers = [];
-      for (const line of currentBody.split('\n')) {
-        if (/^\s*<!--[^>]*-->\s*$/.test(line)) leadingMarkers.push(line);
-        else break;
-      }
-      finalBody = injectAfterLeadingMarkers(
-        leadingMarkers.join('\n') || [summaryMarker, statusMarker].join('\n'),
-        block
-      );
+      finalBody = injectAfterLeadingMarkers(placeholderMarkers(), block);
     }
   } else {
     finalBody = injectAfterLeadingMarkers(currentBody, block);
@@ -247,22 +242,10 @@ if (ocrSuccess) {
   ].join('\n');
   if (currentBody.includes(runSummaryMarker)) {
     finalBody = injectAfterLeadingMarkers(currentBody, failureHeader);
-  } else if (
-    fs.existsSync(previousPath) &&
-    fs.readFileSync(previousPath, 'utf8').trim() &&
-    !fs.readFileSync(previousPath, 'utf8').includes('<!-- ocr-status-run:')
-  ) {
-    finalBody = injectAfterLeadingMarkers(fs.readFileSync(previousPath, 'utf8'), failureHeader);
+  } else if (validPreviousBody) {
+    finalBody = injectAfterLeadingMarkers(validPreviousBody, failureHeader);
   } else {
-    const leadingMarkers = [];
-    for (const line of currentBody.split('\n')) {
-      if (/^\s*<!--[^>]*-->\s*$/.test(line)) leadingMarkers.push(line);
-      else break;
-    }
-    finalBody = injectAfterLeadingMarkers(
-      leadingMarkers.join('\n') || [summaryMarker, statusMarker].join('\n'),
-      failureHeader
-    );
+    finalBody = injectAfterLeadingMarkers(placeholderMarkers(), failureHeader);
   }
 }
 

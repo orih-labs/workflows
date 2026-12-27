@@ -10,5 +10,9 @@ module.exports = async ({ core }) => {
   for (const [key, value] of Object.entries(outputs)) {
     core.setOutput(key, value);
   }
-  core.info(`OpenCodeReview mode: ${outputs.mode}`);
+  if (outputs.mode === 'unknown') {
+    core.warning('OpenCodeReview mention did not match a supported command; no review or action was started.');
+  } else {
+    core.info(`OpenCodeReview mode: ${outputs.mode}`);
+  }
 };

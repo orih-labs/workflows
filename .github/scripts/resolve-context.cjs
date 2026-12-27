@@ -64,7 +64,8 @@ async function resolveRules({ core, env, runnerTemp }) {
 
   let globalRules = { rules: [] };
   if (globalRepo && globalPath) {
-    const url = `https://api.github.com/repos/${owner}/${globalRepo}/contents/${globalPath}`;
+    const encodedPath = globalPath.split('/').map(encodeURIComponent).join('/');
+    const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(globalRepo)}/contents/${encodedPath}`;
     try {
       const resp = await fetchGitHub(url, token, 'application/vnd.github.raw');
       if (resp.ok) {
@@ -82,8 +83,13 @@ async function resolveRules({ core, env, runnerTemp }) {
 
   let localRules = { rules: [] };
   if (localPath && fs.existsSync(localPath)) {
-    const parsed = JSON.parse(fs.readFileSync(localPath, 'utf8'));
-    if (parsed && Array.isArray(parsed.rules)) localRules = parsed;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(localPath, 'utf8'));
+      if (parsed && Array.isArray(parsed.rules)) localRules = parsed;
+      else core.warning(`Local rules at ${localPath} have no rules array; ignoring.`);
+    } catch (err) {
+      core.warning(`Could not parse local rules at ${localPath}: ${err.message}; ignoring.`);
+    }
   }
 
   const merged = {
@@ -110,7 +116,7 @@ async function resolveRules({ core, env, runnerTemp }) {
     const ruleText = clean(rule.rule || '').slice(0, 500);
     return `- \`${rulePath}\` — ${escapeHtml(ruleText)}`;
   });
-  const more = ruleCount > shown.length ? `\n\n_... e mais ${ruleCount - shown.length} regra(s)._` : '';
+  const more = ruleCount > shown.length ? `\n\n_... and ${ruleCount - shown.length} more rule(s)._` : '';
   fs.writeFileSync(rulesSummaryPath, `${shown.join('\n')}${more}\n`, 'utf8');
 
   core.setOutput('rules_file', ruleCount > 0 ? mergedPath : '');
@@ -183,7 +189,10 @@ async function resolveBackground({ core, env, runnerTemp }) {
         if (!resp.ok) continue;
         const body = await resp.text();
         const slice = body.slice(0, Math.max(0, 32000 - totalBytes));
-        if (!slice) break;
+        if (!slice) {
+          if (totalBytes >= 32000) break;
+          continue;
+        }
         chunks.push(`### Referenced reusable workflow: ${owner}/${key}\n\`\`\`yaml\n${slice}\n\`\`\``);
         totalBytes += slice.length;
 

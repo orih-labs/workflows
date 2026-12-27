@@ -2,7 +2,8 @@ const SUMMARY_MARKER = '<!-- ocr-summary -->';
 const CONTINUATION_PREFIX = '<!-- ocr-summary-part:';
 const STATUS_PREFIX = '<!-- ocr-status-run:';
 const SUMMARY_RUN_PREFIX = '<!-- ocr-summary-run:';
-const CHECKPOINT_RE = /<!-- ocr-checkpoint:v1 [A-Za-z0-9+/=]+ -->/g;
+const CHECKPOINT_SOURCE = '<!-- ocr-checkpoint:v1 [A-Za-z0-9+/=]+ -->';
+const INLINE_FINDING_RE = /<!--\s*ocr-\d+-\d+-[a-f0-9]+\s*-->/;
 
 function botLogin(appSlug) {
   const slug = String(appSlug || '').toLowerCase();
@@ -10,10 +11,10 @@ function botLogin(appSlug) {
 }
 
 function isBotAuthor(comment, appSlug) {
-  const user = (comment && comment.user) || {};
-  const login = String(user.login || '').toLowerCase();
   const expected = botLogin(appSlug);
-  return expected ? login === expected : user.type === 'Bot';
+  if (!expected) return false;
+  const user = (comment && comment.user) || {};
+  return String(user.login || '').toLowerCase() === expected;
 }
 
 function isSummaryComment(comment, appSlug) {
@@ -23,14 +24,19 @@ function isSummaryComment(comment, appSlug) {
     isBotAuthor(comment, appSlug);
 }
 
+function hasOcrInlineMarker(body) {
+  return INLINE_FINDING_RE.test(String(body || ''));
+}
+
 function isOwnedOcrFindingRoot(comment, appSlug) {
   return Boolean(comment) &&
     isBotAuthor(comment, appSlug) &&
-    String(comment.body || '').includes('<!-- ocr-');
+    hasOcrInlineMarker(comment.body);
 }
 
 function extractCheckpointMarkers(body) {
-  return String(body || '').match(CHECKPOINT_RE) || [];
+  const re = new RegExp(CHECKPOINT_SOURCE, 'g');
+  return String(body || '').match(re) || [];
 }
 
 module.exports = {
@@ -38,10 +44,11 @@ module.exports = {
   CONTINUATION_PREFIX,
   STATUS_PREFIX,
   SUMMARY_RUN_PREFIX,
-  CHECKPOINT_RE,
+  CHECKPOINT_SOURCE,
   botLogin,
   isBotAuthor,
   isSummaryComment,
+  hasOcrInlineMarker,
   isOwnedOcrFindingRoot,
   extractCheckpointMarkers,
 };

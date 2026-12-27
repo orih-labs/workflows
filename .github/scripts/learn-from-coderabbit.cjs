@@ -1,4 +1,5 @@
 const { findSummaryComment } = require('./lib/summary.cjs');
+const { callLlm } = require('./lib/llm.cjs');
 
 module.exports = async ({ github, context, core }) => {
 const { owner, repo: sourceRepo } = context.repo;
@@ -10,8 +11,8 @@ if (!pr || !review) {
   return;
 }
 
-const branchPrefix = process.env.PR_BRANCH_PREFIX;
-if (pr.head.ref.startsWith(branchPrefix)) {
+const branchPrefix = process.env.PR_BRANCH_PREFIX || 'chore/learn-coderabbit-';
+if (branchPrefix && pr.head.ref.startsWith(branchPrefix)) {
   core.info(`Skipping self-generated learning PR branch: ${pr.head.ref}`);
   return;
 }
@@ -83,44 +84,21 @@ const userPrompt = JSON.stringify({
   coderabbit_feedback: feedbackItems.slice(0, 40),
 });
 
-const llmUrl = process.env.LLM_URL.replace(/\/+$/, '');
-const headers = {
-  'Content-Type': 'application/json',
-  'Authorization': `Bearer ${process.env.OPENCODE_AUTH_TOKEN}`,
-};
-if (llmUrl.includes('opencode.ai/inference/go/') || llmUrl.includes('opencode.ai/zen/go/')) {
-  headers['x-opencode-session'] = `ses_${process.env.REPO_ID}_learn_${pr.number}`;
-}
-
-const timeoutMs = Number(process.env.LLM_TIMEOUT_MS || '180') * 1000;
-const controller = new AbortController();
-const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-let rawContent = '';
-try {
-  const resp = await fetch(`${llmUrl}/chat/completions`, {
-    method: 'POST',
-    headers,
-    signal: controller.signal,
-    body: JSON.stringify({
-      model: process.env.LLM_MODEL,
-      temperature: 0.1,
-      thinking: { type: 'disabled' },
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-    }),
-  });
-  if (!resp.ok) {
-    const errText = await resp.text();
-    throw new Error(`LLM request failed (${resp.status}): ${errText.slice(0, 500)}`);
-  }
-  const data = await resp.json();
-  rawContent = data.choices?.[0]?.message?.content || '';
-} finally {
-  clearTimeout(timer);
-}
+const requestedTimeout = Number(process.env.LLM_TIMEOUT || '180');
+const maxTimeoutSeconds = Number.isFinite(requestedTimeout) && requestedTimeout > 0
+  ? Math.max(10, Math.ceil(requestedTimeout))
+  : 180;
+const rawContent = await callLlm({
+  env: {
+    ...process.env,
+    LLM_EXTRA_BODY: JSON.stringify({ thinking: { type: 'disabled' } }),
+  },
+  systemPrompt,
+  userPrompt,
+  temperature: 0.1,
+  maxTimeoutSeconds,
+  core,
+});
 
 const cleaned = rawContent
   .replace(/^```(?:json)?\s*/i, '')
@@ -135,7 +113,7 @@ try {
   return;
 }
 
-const rules = Array.isArray(parsed.rules)
+const candidateRules = Array.isArray(parsed.rules)
   ? parsed.rules
       .filter((r) => r && typeof r.rule === 'string' && r.rule.trim().length > 0)
       .map((r) => ({
@@ -145,6 +123,25 @@ const rules = Array.isArray(parsed.rules)
       }))
   : [];
 
+// Build updated rules/global-rule.json, filtering exact duplicates first.
+let ocrConfig = { rules: [] };
+if (ocrRulesFile.exists && ocrRulesFile.text.trim()) {
+  try {
+    const existing = JSON.parse(ocrRulesFile.text);
+    if (existing && Array.isArray(existing.rules)) {
+      ocrConfig = existing;
+    }
+  } catch (err) {
+    throw new Error(`Existing ${targetRepo}/${ocrRulesPath} is not valid JSON: ${err.message}`);
+  }
+}
+const existingRuleKeys = new Set(
+  ocrConfig.rules.map((r) => `${String(r.path || '').trim().toLowerCase()}|${String(r.rule || '').trim().toLowerCase()}`)
+);
+const rules = candidateRules.filter((r) => !existingRuleKeys.has(`${r.path.toLowerCase()}|${r.rule.toLowerCase()}`));
+for (const r of rules) {
+  existingRuleKeys.add(`${r.path.toLowerCase()}|${r.rule.toLowerCase()}`);
+}
 if (rules.length === 0) {
   core.info('No new reusable global rules extracted from CodeRabbit review.');
   return;
@@ -160,23 +157,13 @@ const header = [
 ].join('\n');
 
 let updatedLearnings = learningsFile.exists ? learningsFile.text.trimEnd() + '\n' : header;
+if (!updatedLearnings.trimStart().startsWith('# ')) {
+  updatedLearnings = `${header}\n${updatedLearnings.trimStart()}`;
+}
 const dateStr = new Date().toISOString().slice(0, 10);
 updatedLearnings += `\n## Learned from ${owner}/${sourceRepo}#${pr.number} (${dateStr})\n\n`;
 for (const r of rules) {
   updatedLearnings += `- **[${r.category}]** (\`${r.path}\`) ${r.rule}\n`;
-}
-
-// Build updated rules/global-rule.json
-let ocrConfig = { rules: [] };
-if (ocrRulesFile.exists && ocrRulesFile.text.trim()) {
-  try {
-    const existing = JSON.parse(ocrRulesFile.text);
-    if (existing && Array.isArray(existing.rules)) {
-      ocrConfig = existing;
-    }
-  } catch (err) {
-    throw new Error(`Existing ${targetRepo}/${ocrRulesPath} is not valid JSON: ${err.message}`);
-  }
 }
 for (const r of rules) {
   ocrConfig.rules.push({
@@ -258,8 +245,7 @@ const summaryComment = await findSummaryComment(github, {
 
 const startMarker = '<!-- ocr-learnings-added:start -->';
 const endMarker = '<!-- ocr-learnings-added:end -->';
-const ruleList = ruleSummary.slice(0, 4000);
-const learningSection = [
+const buildLearningSection = (rulesMarkdown) => [
   startMarker,
   '',
   '---',
@@ -268,7 +254,7 @@ const learningSection = [
   '',
   `Distilled **${rules.length}** new global review rule(s) from CodeRabbit feedback. Review and merge in [\`${owner}/${targetRepo}\`](${learnPr.html_url}):`,
   '',
-  ruleList,
+  rulesMarkdown,
   '',
   endMarker,
 ].join('\n');
@@ -277,14 +263,15 @@ if (summaryComment) {
   const withoutOld = String(summaryComment.body || '')
     .replace(new RegExp(`${startMarker}[\\s\\S]*?${endMarker}\\n?`, 'g'), '')
     .trimEnd();
-  const nextBody = `${withoutOld}\n\n${learningSection}\n`;
+  let nextBody = `${withoutOld}\n\n${buildLearningSection(ruleSummary.slice(0, 4000))}\n`;
+  if (nextBody.length > 65000) {
+    nextBody = `${withoutOld}\n\n${buildLearningSection('_Rule list omitted to fit the GitHub comment limit; see the learning PR._')}\n`;
+  }
   await github.rest.issues.updateComment({
     owner,
     repo: sourceRepo,
     comment_id: summaryComment.id,
-    body: nextBody.length <= 65000
-      ? nextBody
-      : `${withoutOld}\n\n${learningSection.slice(0, Math.max(0, 64500 - withoutOld.length))}\n${endMarker}\n`,
+    body: nextBody.slice(0, 65000),
   });
   core.info(`Appended learnings to sticky summary comment ${summaryComment.id}.`);
 } else {

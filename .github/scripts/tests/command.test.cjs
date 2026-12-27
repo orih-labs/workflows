@@ -15,8 +15,12 @@ test('typo tolerance for issue comments', () => {
   assert.equal(parseCommand('@orih full reveiw', ISSUE_COMMANDS), 'full-review');
 });
 
-test('unknown and inline commands', () => {
+test('unknown, quoted, and false-positive commands are rejected', () => {
   assert.equal(parseCommand('@orih hello', ISSUE_COMMANDS), null);
+  assert.equal(parseCommand('@orih preview', ISSUE_COMMANDS), null);
+  assert.equal(parseCommand('@orih, please review my thoughts', ISSUE_COMMANDS), null);
+  assert.equal(parseCommand('quoted @orih review', ISSUE_COMMANDS), null);
+  assert.equal(parseCommand('@orih-labs review', ISSUE_COMMANDS), null);
   assert.equal(parseCommand('@orih explain', INLINE_COMMANDS), 'inline-explain');
   assert.equal(parseCommand('@orih resolve', INLINE_COMMANDS), 'inline-resolve');
 });

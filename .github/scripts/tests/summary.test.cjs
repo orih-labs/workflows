@@ -5,12 +5,15 @@ const {
   FINAL_MARKER_END,
   injectAfterLeadingMarkers,
   leadingMarkerLines,
+  embedPreviousSummary,
+  extractPreviousSummary,
 } = require('../lib/summary.cjs');
 const {
   SUMMARY_MARKER,
   STATUS_PREFIX,
   extractCheckpointMarkers,
   isSummaryComment,
+  isOwnedOcrFindingRoot,
 } = require('../lib/bot.cjs');
 const { parseExtraHeaders } = require('../lib/llm.cjs');
 
@@ -26,6 +29,15 @@ test('summary ownership checks bot and marker', () => {
   assert.equal(isSummaryComment(own, 'orih-labs'), true);
   assert.equal(isSummaryComment(other, 'orih-labs'), false);
   assert.equal(isSummaryComment(continuation, 'orih-labs'), false);
+  assert.equal(isSummaryComment(own, ''), false);
+  assert.equal(
+    isOwnedOcrFindingRoot({ user: own.user, body: '<!-- ocr-123-1-abcdef -->\nfinding' }, 'orih-labs'),
+    true
+  );
+  assert.equal(
+    isOwnedOcrFindingRoot({ user: own.user, body: SUMMARY_MARKER }, 'orih-labs'),
+    false
+  );
 });
 
 test('injects a block after leading markers and replaces older final status', () => {
@@ -46,11 +58,19 @@ test('injects a block after leading markers and replaces older final status', ()
   assert.match(next, /new status/);
   assert.doesNotMatch(next, /old status/);
   assert.match(next, /Existing coverage summary/);
+  assert.match(next, /new status\n<!-- ocr-final-status:end -->\n\n---\n\nExisting coverage summary/);
   assert.deepEqual(leadingMarkerLines(old), [
     SUMMARY_MARKER,
     `${STATUS_PREFIX}1-1 -->`,
     '<!-- ocr-checkpoint:v1 keep= -->',
   ]);
+});
+
+test('embeds and extracts a durable previous-summary backup', () => {
+  const previous = `${SUMMARY_MARKER}\nprevious summary`;
+  const wrapper = `progress\n\n${embedPreviousSummary(previous)}`;
+  assert.equal(extractPreviousSummary(wrapper), previous);
+  assert.equal(extractPreviousSummary('no backup here'), '');
 });
 
 test('parses extra header lists', () => {

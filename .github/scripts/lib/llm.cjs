@@ -12,6 +12,12 @@ function isOpenAiCompatible(env = process.env) {
   return String(env.LLM_PROTOCOL || 'openai').toLowerCase() === 'openai';
 }
 
+function timeoutSeconds(env, maxTimeoutSeconds) {
+  const parsed = Number(env.LLM_TIMEOUT || '300');
+  const requested = Number.isFinite(parsed) && parsed > 0 ? parsed : 300;
+  return Math.max(10, Math.min(requested, maxTimeoutSeconds));
+}
+
 async function callLlm({ env = process.env, systemPrompt, userPrompt, temperature = 0.2, maxTimeoutSeconds = 120, core }) {
   const llmUrl = String(env.LLM_URL || '').replace(/\/+$/, '');
   if (!llmUrl) throw new Error('LLM_URL is not set');
@@ -19,8 +25,8 @@ async function callLlm({ env = process.env, systemPrompt, userPrompt, temperatur
 
   const headers = {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${env.OPENCODE_AUTH_TOKEN}`,
     ...parseExtraHeaders(env.LLM_EXTRA_HEADERS),
+    Authorization: `Bearer ${env.OPENCODE_AUTH_TOKEN}`,
   };
 
   let extraBody = {};
@@ -32,28 +38,42 @@ async function callLlm({ env = process.env, systemPrompt, userPrompt, temperatur
   }
 
   const controller = new AbortController();
-  const timeoutSeconds = Math.max(10, Math.min(Number(env.LLM_TIMEOUT || '300'), maxTimeoutSeconds));
-  const timer = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
+  const seconds = timeoutSeconds(env, maxTimeoutSeconds);
+  const timer = setTimeout(() => controller.abort(), seconds * 1000);
   try {
-    const resp = await fetch(`${llmUrl}/chat/completions`, {
-      method: 'POST',
-      headers,
-      signal: controller.signal,
-      body: JSON.stringify({
-        ...extraBody,
-        model: env.LLM_MODEL,
-        temperature,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
+    let resp;
+    try {
+      resp = await fetch(`${llmUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          ...extraBody,
+          model: env.LLM_MODEL,
+          temperature,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error(`LLM request timed out after ${seconds}s`);
+      }
+      throw err;
+    }
     if (!resp.ok) {
       const errorText = await resp.text();
       throw new Error(`LLM request failed (${resp.status}): ${errorText.slice(0, 300)}`);
     }
-    const data = await resp.json();
+    const rawText = await resp.text();
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch (err) {
+      throw new Error(`LLM returned a non-JSON response (${resp.status}): ${rawText.slice(0, 200)}`);
+    }
     return String(
       (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || ''
     ).trim();
@@ -62,4 +82,4 @@ async function callLlm({ env = process.env, systemPrompt, userPrompt, temperatur
   }
 }
 
-module.exports = { parseExtraHeaders, isOpenAiCompatible, callLlm };
+module.exports = { parseExtraHeaders, isOpenAiCompatible, timeoutSeconds, callLlm };

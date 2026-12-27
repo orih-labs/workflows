@@ -39,7 +39,7 @@ on:
         type: string
         default: "chore/learn-coderabbit-"
       scripts_ref:
-        description: "Git ref (branch, tag, or full SHA) of orih-labs/workflows providing .github/scripts"
+        description: "Git ref of orih-labs/workflows providing .github/scripts; should match the ref pinned in the caller's uses: line"
         required: false
         type: string
         default: "main"
@@ -94,16 +94,21 @@ jobs:
             const path = require('path');
             const src = path.resolve('.ocr-workflows/.github/scripts');
             const dest = path.join(process.env.RUNNER_TEMP, 'ocr-scripts');
+            if (!fs.existsSync(src)) throw new Error(`Workflow scripts not found at ${src}`);
             fs.rmSync(dest, { recursive: true, force: true });
             fs.cpSync(src, dest, { recursive: true });
             fs.rmSync(path.resolve('.ocr-workflows'), { recursive: true, force: true });
             core.info(`Staged OpenCodeReview scripts in ${dest}`);
 
       - name: Resolve OpenCode credentials
+        id: creds
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
+          INPUT_LLM_URL: ${{ inputs.llm_url }}
           SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
           SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          REPO_ID: ${{ github.repository_id }}
+          PR_NUMBER: learn_${{ github.event.pull_request.number }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
@@ -114,7 +119,8 @@ jobs:
         env:
           LLM_URL: ${{ inputs.llm_url }}
           LLM_MODEL: ${{ inputs.llm_model }}
-          LLM_TIMEOUT_MS: ${{ inputs.llm_timeout }}
+          LLM_TIMEOUT: ${{ inputs.llm_timeout }}
+          LLM_EXTRA_HEADERS: ${{ steps.creds.outputs.extra_headers }}
           TARGET_REPO: ${{ inputs.target_repo }}
           LEARNINGS_PATH: ${{ inputs.learnings_path }}
           OCR_RULES_PATH: ${{ inputs.ocr_rules_path }}

@@ -1,19 +1,24 @@
 const fs = require('fs');
+const os = require('os');
 const {
   SUMMARY_MARKER,
   STATUS_PREFIX,
   extractCheckpointMarkers,
 } = require('./lib/bot.cjs');
-const { findSummaryComment } = require('./lib/summary.cjs');
+const {
+  findSummaryComment,
+  embedPreviousSummary,
+  extractPreviousSummary,
+} = require('./lib/summary.cjs');
 const { addReaction } = require('./lib/reactions.cjs');
 
 module.exports = async ({ github, context, core }) => {
   const prNumber = Number(process.env.PR_NUMBER);
   const { owner, repo } = context.repo;
   const appSlug = process.env.APP_SLUG || '';
-  const statusMarker = `${STATUS_PREFIX}${context.runId}-${context.runAttempt} -->`;
+  const runTag = `${process.env.GITHUB_RUN_ID || context.runId}-${process.env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
+  const statusMarker = `${STATUS_PREFIX}${runTag} -->`;
   const startedAt = Date.now();
-  const runTag = `${context.runId}-${context.runAttempt}`;
 
   let existing = null;
   try {
@@ -22,16 +27,20 @@ module.exports = async ({ github, context, core }) => {
     core.warning(`Could not look up the existing review summary: ${err.message}`);
   }
 
-  const previousPath = `${process.env.RUNNER_TEMP}/ocr-previous-summary.md`;
-  // A placeholder left by a cancelled run is not a previous final summary.
-  if (existing && !String(existing.body || '').includes('<!-- ocr-status-run:')) {
-    fs.writeFileSync(previousPath, existing.body || '', 'utf8');
+  const previousPath = `${process.env.RUNNER_TEMP || os.tmpdir()}/ocr-previous-summary.md`;
+  const existingBody = existing ? existing.body || '' : '';
+  // A placeholder left by a cancelled run may still carry a compact backup of
+  // the previous final summary; prefer that over the placeholder itself.
+  const previousBody = existingBody.includes(STATUS_PREFIX)
+    ? extractPreviousSummary(existingBody)
+    : existingBody;
+  if (previousBody.trim()) {
+    fs.writeFileSync(previousPath, previousBody, 'utf8');
   } else if (fs.existsSync(previousPath)) {
     fs.unlinkSync(previousPath);
   }
 
-  const previousBody = existing ? existing.body || '' : '';
-  const checkpointMarkers = extractCheckpointMarkers(previousBody);
+  const checkpointMarkers = extractCheckpointMarkers(existingBody || previousBody);
   const shortSha = (process.env.HEAD_SHA || '').slice(0, 7) || 'unknown';
   const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}`;
   const modeLabel = process.env.MODE === 'full-review' ? 'Full review' : 'Incremental review';
@@ -39,6 +48,7 @@ module.exports = async ({ github, context, core }) => {
     ? '- [x] Command received'
     : '- [x] Review started';
 
+  const backupMarker = embedPreviousSummary(previousBody);
   const body = [
     SUMMARY_MARKER,
     statusMarker,
@@ -53,6 +63,7 @@ module.exports = async ({ github, context, core }) => {
     '- [ ] Final checks',
     '',
     `> ⏳ Mode: **${modeLabel}** · Commit: \`${shortSha}\` · [View logs](${runUrl})`,
+    ...(backupMarker ? ['', backupMarker] : []),
   ].join('\n');
 
   let commentId = existing ? existing.id : null;

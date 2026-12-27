@@ -23,8 +23,18 @@ on:
         required: false
         type: string
         default: "true"
+      route_severity_below:
+        description: "Optional severity threshold for routing findings to the sticky summary. Empty keeps every finding inline."
+        required: false
+        type: string
+        default: ""
+      route_categories:
+        description: "Optional categories routed to the sticky summary. Empty keeps every finding inline."
+        required: false
+        type: string
+        default: ""
       scripts_ref:
-        description: "Git ref (branch, tag, or full SHA) of orih-labs/workflows providing .github/scripts"
+        description: "Git ref of orih-labs/workflows providing .github/scripts; should match the ref pinned in the caller's uses: line"
         required: false
         type: string
         default: "main"
@@ -67,13 +77,14 @@ jobs:
       (
         github.event_name == 'pull_request_review_comment' &&
         github.event.action == 'created' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
         github.event.comment.user.type != 'Bot' &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-        contains(github.event.comment.body, '@orih')
+        startsWith(github.event.comment.body, '@orih')
       )
     concurrency:
-      group: open-code-review-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: true
+      group: open-code-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ github.event_name == 'pull_request_review_comment' && 'inline' || 'review' }}
+      cancel-in-progress: ${{ github.event_name != 'pull_request_review_comment' }}
     permissions:
       contents: read
       issues: write
@@ -85,6 +96,8 @@ jobs:
       llm_model: ${{ inputs.llm_model }}
       effort: ${{ inputs.effort }}
       walkthrough: ${{ inputs.walkthrough }}
+      route_severity_below: ${{ inputs.route_severity_below }}
+      route_categories: ${{ inputs.route_categories }}
       scripts_ref: ${{ inputs.scripts_ref }}
       trigger_coderabbit_when_clean: ${{ inputs.trigger_coderabbit_when_clean }}
       auto_approve_when_clean: ${{ inputs.auto_approve_when_clean }}
