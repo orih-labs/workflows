@@ -84,6 +84,13 @@ test('own status marker finalizes', async () => {
   assert.equal(calls.updates.length, 1);
 });
 
+test('auto-resolved count is folded into the sticky summary', async () => {
+  const withCount = await finalize('<!-- ocr-summary -->\n### summary', { AUTO_RESOLVED: '3' });
+  assert.match(withCount.updates[0].body, /- \[x\] Auto-resolved 3 outdated finding\(s\)/);
+  const withoutCount = await finalize('<!-- ocr-summary -->\n### summary', { AUTO_RESOLVED: '0' });
+  assert.doesNotMatch(withoutCount.updates[0].body, /Auto-resolved/);
+});
+
 test('marker from another run backs off untouched', async () => {
   for (const body of [
     '<!-- ocr-summary -->\n<!-- ocr-status-run:900-0 -->\n\nplaceholder',

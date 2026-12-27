@@ -106,29 +106,6 @@ jobs:
       global_rules_repo: ${{ inputs.global_rules_repo }}
     secrets: inherit
 
-  reopen-resolved:
-    name: Re-check resolved OCR finding
-    if: >-
-      github.event_name == 'pull_request_review_thread' &&
-      github.event.action == 'resolved' &&
-      github.event.pull_request.head.repo.full_name == github.repository
-    concurrency:
-      # Own group per thread: resolving or reopening must never cancel a review run.
-      group: open-code-review-reopen-${{ github.event.thread.node_id }}
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-      id-token: write
-    uses: ./.github/workflows/open-code-review.yml
-    with:
-      llm_url: ${{ inputs.llm_url }}
-      llm_model: ${{ inputs.llm_model }}
-      scripts_ref: ${{ inputs.scripts_ref }}
-      global_rules_repo: ${{ inputs.global_rules_repo }}
-    secrets: inherit
-
   learn:
     name: Distill CodeRabbit Feedback
     if: >-

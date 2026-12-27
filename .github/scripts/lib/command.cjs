@@ -63,7 +63,6 @@ function parseCommand(text, allowed) {
 
 function detectMode({ event, body }) {
   if (event === 'pull_request') return 'review';
-  if (event === 'pull_request_review_thread') return 'reopen';
   if (event === 'issue_comment') return parseCommand(body, ISSUE_COMMANDS) || 'unknown';
   if (event === 'pull_request_review_comment') {
     return parseCommand(body, INLINE_COMMANDS) || 'unknown';

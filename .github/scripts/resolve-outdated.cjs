@@ -86,6 +86,9 @@ async function processThread({ github, owner, repo, prNumber, thread, forceResol
     await resolveThread(github, thread.id);
     resolved = true;
   }
+  // Automatic review-time resolution stays silent (the count lands in the sticky summary);
+  // only an explicit @orih resolve explains each thread inline.
+  if (!forceResolve) return { resolved, replied: false };
   // Avoid duplicate resolution replies even after later human replies.
   if (comments.some((comment) => String(comment.body || '').includes(MARKER))) {
     return { resolved, replied: false };
@@ -108,7 +111,7 @@ module.exports = async ({ github, context, core }) => {
   }
   const forceResolve = process.env.COMMAND_MODE === 'resolve';
   const { owner, repo } = context.repo;
-  const { body } = await readHeadInfo(github, { owner, repo, prNumber, core });
+  const body = forceResolve ? (await readHeadInfo(github, { owner, repo, prNumber, core })).body : '';
   const threads = await listReviewThreads(github, { owner, repo, prNumber });
 
   let resolved = 0;
@@ -119,5 +122,10 @@ module.exports = async ({ github, context, core }) => {
     if (outcome.resolved) resolved += 1;
     if (outcome.replied) replied += 1;
   }
-  core.info(`Resolved ${resolved} outdated thread(s); posted explanation on ${replied} OCR thread(s).`);
+  core.setOutput('auto_resolved', String(resolved));
+  core.info(
+    forceResolve
+      ? `Resolved ${resolved} outdated thread(s); posted explanation on ${replied} OCR thread(s).`
+      : `Auto-resolved ${resolved} outdated thread(s) (count folded into the sticky summary; no per-thread replies).`
+  );
 };

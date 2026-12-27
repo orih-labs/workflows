@@ -71,6 +71,46 @@ async function listUnresolvedOcrThreads(github, { owner, repo, prNumber, appSlug
   return unresolved;
 }
 
+// Threads that are resolved (by any actor: human, PR author, agent or bot) and whose root
+// comment is an OpenCodeReview finding — the candidates a scheduled poll re-checks.
+async function listResolvedOcrCandidates(github, { owner, repo, prNumber, appSlug }) {
+  const query = `
+    query($owner: String!, $repo: String!, $pr: Int!, $after: String) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $pr) {
+          reviewThreads(first: 100, after: $after) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id
+              isResolved
+              resolvedBy { login }
+              comments(first: 1) {
+                nodes { body author { login } }
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+  const resolved = [];
+  let after = null;
+  do {
+    const result = await github.graphql(query, { owner, repo, pr: prNumber, after });
+    const connection = result?.repository?.pullRequest?.reviewThreads;
+    for (const thread of connection?.nodes || []) {
+      if (!thread.isResolved || !thread.resolvedBy) continue;
+      const root = thread.comments?.nodes?.[0];
+      if (!root) continue;
+      const rootLike = { body: root.body, user: { login: root.author?.login } };
+      if (isOwnedOcrFindingRoot(rootLike, appSlug)) resolved.push(thread.id);
+    }
+    if (!connection?.pageInfo?.hasNextPage) break;
+    after = connection.pageInfo.endCursor;
+  } while (after);
+  return resolved;
+}
+
 async function fetchReviews(github, { owner, repo, prNumber, core }) {
   try {
     return await github.paginate(github.rest.pulls.listReviews, {
@@ -173,6 +213,7 @@ module.exports = {
   getReviewThread,
   unresolveThread,
   listUnresolvedOcrThreads,
+  listResolvedOcrCandidates,
   dismissBotApprovalsAt,
   recordSummaryNote,
 };

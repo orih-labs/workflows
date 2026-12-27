@@ -54,6 +54,7 @@ function buildSuccessHeader({ env, counts, elapsed, stopReason, runUrl }) {
     `- [x] Rules and context loaded — ${env.RULE_COUNT || 0} rule(s)`,
     `- [x] Review completed${elapsed != null ? ` in ${elapsed}s` : ''}`,
     `- [x] Inline publication: ${findingsLine(counts).replace(/^- \[x\] /, '')}`,
+    ...(Number(env.AUTO_RESOLVED || 0) > 0 ? [`- [x] Auto-resolved ${Number(env.AUTO_RESOLVED)} outdated finding(s)`] : []),
     `- [x] Approval: ${outcomeLabel(env.APPROVE_OUTCOME, 'approved')}`,
     `- [x] CodeRabbit trigger: ${outcomeLabel(env.TRIGGER_OUTCOME, 'handled')}`,
     ...rangeLine(env, 'Review range'),
@@ -113,7 +114,7 @@ async function buildWalkthrough({ github, core, env, owner, repo, prNumber }) {
       files: buildFileContext(files),
     });
     let walkthrough = await callLlm({ env, systemPrompt, userPrompt, temperature: 0.2, core });
-    walkthrough = walkthrough.replace(/^```(?:markdown|md)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    walkthrough = walkthrough.replace(/^```(?:markdown|md)?\s*/i, '').trim().replace(/```$/, '').trim();
     if (!walkthrough) return '';
     if (!/^##\s/m.test(walkthrough)) walkthrough = `## 📝 Walkthrough\n\n${walkthrough}`;
     return `${WALKTHROUGH_MARKER}\n${walkthrough.slice(0, 6000)}`;
