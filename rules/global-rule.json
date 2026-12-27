@@ -4,6 +4,11 @@
       "path": ".github/workflows/*.yml",
       "rule": "When reviewing a caller workflow that delegates to a reusable workflow in the same organization (for example, `orih-labs/workflows/.github/workflows/code-review.yml@<sha>`), check the referenced workflow content provided in the review background context before flagging missing `if:` guards, `concurrency:` groups, or broad `permissions:`. Do not flag `id-token: write` when the called workflow performs OIDC token exchange, or `contents: write` when a delegated sub-job opens pull requests, as long as the called workflow scopes permissions per sub-job.",
       "merge_system_rule": true
+    },
+    {
+      "path": "**/*.ts",
+      "rule": "When an operation resets round or session state, also reset any associated countdown timer so the new round does not inherit the previous round's expiry.",
+      "merge_system_rule": true
     }
   ]
 }
