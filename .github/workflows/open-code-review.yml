@@ -313,18 +313,10 @@ jobs:
         if: >-
           success() &&
           steps.cmd.outputs.pr_number != '' &&
-          (
-            steps.cmd.outputs.mode == 'resolve' ||
-            (
-              (steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review') &&
-              steps.ocr.outputs.comments_resolved != '0' &&
-              steps.ocr.outputs.comments_resolved != ''
-            )
-          )
+          steps.cmd.outputs.mode == 'resolve'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
-          COMMAND_MODE: ${{ steps.cmd.outputs.mode }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
@@ -423,8 +415,7 @@ jobs:
           COMMENTS_FAILED: ${{ steps.ocr.outputs.comments_failed }}
           PUBLICATION_STOP_REASON: ${{ steps.ocr.outputs.publication_stop_reason }}
           APPROVE_OUTCOME: ${{ steps.approve.outcome }}
-          RESOLVE_OUTCOME: ${{ steps.resolve_outdated.outcome }}
-          AUTO_RESOLVED: ${{ steps.resolve_outdated.outputs.auto_resolved }}
+          AUTO_RESOLVED: ${{ steps.ocr.outputs.comments_resolved }}
           TRIGGER_OUTCOME: ${{ steps.trigger_coderabbit.outcome }}
           RULE_COUNT: ${{ steps.ctx.outputs.rule_count }}
           RULES_SUMMARY_PATH: ${{ steps.ctx.outputs.rules_summary_path }}

@@ -141,6 +141,21 @@ test('inline resolve on a still-present finding leaves the thread open and repli
       assert.ok(!calls.reactions.some(([kind, content]) => kind === 'add' && content === '+1'));
     })));
 
+test('inline resolve trusts isOutdated=false without an LLM call', () =>
+  withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1' }, () =>
+    withFetch(async () => {
+      throw new Error('LLM should not be called when the thread is not outdated');
+    }, async () => {
+      const { github, context, core, calls } = harness({
+        threads: [{ ...thread, isOutdated: false }],
+      });
+      await run({ github, context, core });
+      assert.deepEqual(calls.resolves, []);
+      assert.equal(calls.replies.length, 1);
+      assert.match(calls.replies[0].body, /Still present at `abcdef1`/);
+      assert.match(calls.replies[0].body, /unchanged since `0123456`/);
+    })));
+
 test('inline resolve leaves the thread open when the LLM verdict is ambiguous', () =>
   withEnv({ MODE: 'inline-resolve', APP_SLUG: 'orih', GITHUB_RUN_ID: '1', ...LLM_ENV }, () =>
     withFetch(llmAnswer('maybe, hard to tell'), async () => {

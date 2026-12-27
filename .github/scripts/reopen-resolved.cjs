@@ -22,8 +22,9 @@ function locationLabel(root, range) {
     : `\`${root.path}:${range[0]}-${range[1]}\``;
 }
 
-// {threadNodeId: headSha} for threads verified resolved at that head. Any read or parse
-// problem means "no cache": the poll re-checks everything instead of failing.
+// {threadNodeId: headSha | unknown@headSha | capped@headSha}: resolved, unverified, or
+// reopen-capped at that head. Any read or parse problem means "no cache": the poll re-checks
+// everything instead of failing.
 function readState(file) {
   let raw;
   try {
@@ -39,6 +40,10 @@ function readState(file) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
   return Object.fromEntries(Object.entries(parsed).filter(([, head]) => typeof head === 'string'));
+}
+
+function isCachedForHead(value, headSha) {
+  return value === headSha || value === `unknown@${headSha}` || value === `capped@${headSha}`;
 }
 
 function isEligiblePr(pr, fullName) {
@@ -130,6 +135,7 @@ async function handleThread({ github, context, core, owner, repo, prNumber, head
     return 'skipped';
   }
   if (result.verdict !== 'still present') {
+    state[threadNodeId] = `unknown@${headSha}`;
     core.warning(`Could not verify resolved OCR thread ${thread.id} at ${shortSha}: ${result.detail}`);
     await summarize(note(`could not verify at \`${shortSha}\` (${result.detail}).`));
     return 'unverified';
@@ -138,6 +144,7 @@ async function handleThread({ github, context, core, owner, repo, prNumber, head
   const reopens = comments.filter((c) => String(c.body || '').includes(marker)).length;
   if (reopens >= MAX_REOPENS_PER_HEAD) {
     core.info(`Reopen cap (${MAX_REOPENS_PER_HEAD}) reached for thread ${thread.id} at ${shortSha}; leaving resolved.`);
+    state[threadNodeId] = `capped@${headSha}`;
     await summarize(note(`resolved but still failing at \`${shortSha}\` (reopen cap reached).`));
     return 'capped';
   }
@@ -152,7 +159,7 @@ async function pollPullRequest({ github, context, core, owner, repo, pr, appSlug
   for (const threadNodeId of threadIds) {
     seen.add(threadNodeId);
     stats.candidates += 1;
-    if (state[threadNodeId] === headSha) {
+    if (isCachedForHead(state[threadNodeId], headSha)) {
       stats.cached += 1;
       continue;
     }

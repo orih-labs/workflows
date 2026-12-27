@@ -337,7 +337,7 @@ test('does not reopen on an ambiguous verdict and records it in the sticky summa
   const body = h.calls.summaryUpdates[0].body;
   assert.match(body, /could not verify at `abcdef1` \(ambiguous LLM verdict\)/);
   assert.match(body, /<!-- ocr-summary -->/);
-  assert.deepEqual(h.readState(), {});
+  assert.deepEqual(h.readState(), { T1: `unknown@${HEAD}` });
 });
 
 test('does not reopen on an LLM error and records it in the sticky summary', async () => {
@@ -347,6 +347,7 @@ test('does not reopen on an LLM error and records it in the sticky summary', asy
   assert.equal(h.calls.replies.length, 0);
   assert.equal(h.calls.summaryUpdates.length, 1);
   assert.match(h.calls.summaryUpdates[0].body, /could not verify at `abcdef1` \(LLM error: LLM request failed \(503\)/);
+  assert.deepEqual(h.readState(), { T1: `unknown@${HEAD}` });
 });
 
 test('stops reopening after the cap at the same head and lists the thread in the sticky summary', async () => {
@@ -365,6 +366,27 @@ test('stops reopening after the cap at the same head and lists the thread in the
   assert.equal(h.calls.replies.length, 0);
   assert.equal(h.calls.summaryUpdates.length, 1);
   assert.match(h.calls.summaryUpdates[0].body, /resolved but still failing at `abcdef1` \(reopen cap reached\)/);
+  assert.deepEqual(h.readState(), { T1: `capped@${HEAD}` });
+});
+
+test('cached unverified and capped results are skipped until the head moves', async () => {
+  const marker = `<!-- ocr-reopen:${HEAD} -->`;
+  const capped = makeThread({
+    id: 'T2',
+    databaseId: 11,
+    comments: [
+      { databaseId: 11, body: ROOT.body },
+      { databaseId: 21, body: `${marker}\nStill present at \`abcdef1\`: first.` },
+      { databaseId: 22, body: `${marker}\nStill present at \`abcdef1\`: second.` },
+    ],
+  });
+  const stateInitial = JSON.stringify({ T1: `unknown@${HEAD}`, T2: `capped@${HEAD}` });
+  const h = harness({ threads: { T1: makeThread(), T2: capped }, stateInitial });
+  await withEnv(h.env, () => withFetch(noLlm, () => run(h)));
+  assert.equal(h.calls.threadFetches, 0);
+  assert.equal(h.calls.summaryUpdates.length, 0);
+  assert.deepEqual(h.readState(), { T1: `unknown@${HEAD}`, T2: `capped@${HEAD}` });
+  assert.match(h.calls.infos.at(-1), /2 cached/);
 });
 
 test('after the cap a verified fixed thread is not listed as still failing', async () => {

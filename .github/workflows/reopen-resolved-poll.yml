@@ -32,6 +32,8 @@ jobs:
           owner: ${{ github.repository_owner }}
 
       - name: Checkout workflow scripts
+        # No ref: scheduled runs use the default branch, but workflow_dispatch uses the selected
+        # ref; dispatch from main only — these scripts run with production App credentials.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           sparse-checkout: .github/scripts

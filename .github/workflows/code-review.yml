@@ -85,6 +85,8 @@ jobs:
     concurrency:
       # Review/full commands join the review group and may cancel an in-flight review; other
       # commands keep their own group per comment so resolve/explain never cancel a review run.
+      # Action expressions only do literal startsWith, so typo/spacing variants accepted by
+      # lib/command.cjs near() (e.g. `@orih  review`, `@orih reveiw`) stay in command-<id>.
       group: open-code-review-${{ github.event.pull_request.number || github.event.issue.number }}-${{ (github.event_name == 'pull_request' || startsWith(github.event.comment.body, '@orih review') || startsWith(github.event.comment.body, '@orih full')) && 'review' || format('command-{0}', github.event.comment.id) }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.event.comment.body, '@orih review') || startsWith(github.event.comment.body, '@orih full') }}
     permissions:

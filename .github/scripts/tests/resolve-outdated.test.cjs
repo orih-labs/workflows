@@ -56,35 +56,18 @@ const args = (github, core) => ({
   core,
 });
 
-test('review mode leaves an unresolved outdated thread alone', async () => {
+test('resolve command resolves once and replies with the head sha', async () => {
   const { github, calls, core } = harness([thread()]);
-  await withEnv({ PR_NUMBER: '12', COMMAND_MODE: '' }, () => run(args(github, core)));
-  assert.deepEqual(calls.resolved, []);
-  assert.equal(calls.replies.length, 0);
-  assert.equal(calls.outputs.auto_resolved, '0');
-});
-
-test('review mode stays silent on an already-resolved outdated OCR thread', async () => {
-  const { github, calls, core } = harness([thread({ isResolved: true })]);
-  await withEnv({ PR_NUMBER: '12', COMMAND_MODE: '' }, () => run(args(github, core)));
-  assert.deepEqual(calls.resolved, []);
-  assert.equal(calls.replies.length, 0);
-  assert.equal(calls.outputs.auto_resolved, '0');
-});
-
-test('resolve mode resolves once and replies with the head sha', async () => {
-  const { github, calls, core } = harness([thread()]);
-  await withEnv({ PR_NUMBER: '12', COMMAND_MODE: 'resolve' }, () => run(args(github, core)));
+  await withEnv({ PR_NUMBER: '12' }, () => run(args(github, core)));
   assert.deepEqual(calls.resolved, ['T1']);
   assert.equal(calls.replies.length, 1);
   assert.match(calls.replies[0].body, /abcdef1/);
   assert.equal(calls.replies[0].comment_id, 11);
-  assert.equal(calls.outputs.auto_resolved, '1');
 });
 
 test('a marker reply found only on the tail page suppresses a duplicate reply', async () => {
   const t = thread({ tail: { nodes: [{ databaseId: 99, body: `${MARKER}\nold` }] } });
   const { github, calls, core } = harness([t]);
-  await withEnv({ PR_NUMBER: '12', COMMAND_MODE: 'resolve' }, () => run(args(github, core)));
+  await withEnv({ PR_NUMBER: '12' }, () => run(args(github, core)));
   assert.equal(calls.replies.length, 0);
 });

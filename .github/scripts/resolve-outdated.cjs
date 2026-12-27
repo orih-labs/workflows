@@ -73,7 +73,7 @@ async function readHeadInfo(github, { owner, repo, prNumber, core }) {
   return { body: `${MARKER}\n${reason}` };
 }
 
-async function processThread({ github, owner, repo, prNumber, thread, forceResolve, body }) {
+async function processThread({ github, owner, repo, prNumber, thread, body }) {
   if (!thread.isOutdated) return null;
   const comments = thread.comments?.nodes || [];
   const firstComment = comments[0];
@@ -82,13 +82,9 @@ async function processThread({ github, owner, repo, prNumber, thread, forceResol
 
   let resolved = false;
   if (!thread.isResolved) {
-    if (!forceResolve) return null;
     await resolveThread(github, thread.id);
     resolved = true;
   }
-  // Automatic review-time resolution stays silent (the count lands in the sticky summary);
-  // only an explicit @orih resolve explains each thread inline.
-  if (!forceResolve) return { resolved, replied: false };
   // Avoid duplicate resolution replies even after later human replies.
   if (comments.some((comment) => String(comment.body || '').includes(MARKER))) {
     return { resolved, replied: false };
@@ -109,23 +105,17 @@ module.exports = async ({ github, context, core }) => {
   if (!Number.isInteger(prNumber) || prNumber <= 0) {
     throw new Error(`Invalid PR_NUMBER: ${process.env.PR_NUMBER || '(empty)'}`);
   }
-  const forceResolve = process.env.COMMAND_MODE === 'resolve';
   const { owner, repo } = context.repo;
-  const body = forceResolve ? (await readHeadInfo(github, { owner, repo, prNumber, core })).body : '';
+  const body = (await readHeadInfo(github, { owner, repo, prNumber, core })).body;
   const threads = await listReviewThreads(github, { owner, repo, prNumber });
 
   let resolved = 0;
   let replied = 0;
   for (const thread of threads) {
-    const outcome = await processThread({ github, owner, repo, prNumber, thread, forceResolve, body });
+    const outcome = await processThread({ github, owner, repo, prNumber, thread, body });
     if (!outcome) continue;
     if (outcome.resolved) resolved += 1;
     if (outcome.replied) replied += 1;
   }
-  core.setOutput('auto_resolved', String(resolved));
-  core.info(
-    forceResolve
-      ? `Resolved ${resolved} outdated thread(s); posted explanation on ${replied} OCR thread(s).`
-      : `Auto-resolved ${resolved} outdated thread(s) (count folded into the sticky summary; no per-thread replies).`
-  );
+  core.info(`Resolved ${resolved} outdated thread(s); posted explanation on ${replied} OCR thread(s).`);
 };

@@ -13,6 +13,7 @@ async function findThreadForRoot(github, { owner, repo, prNumber, rootCommentId 
             nodes {
               id
               isResolved
+              isOutdated
               comments(first: 100) {
                 nodes { databaseId }
               }
@@ -105,7 +106,7 @@ async function handleInlineResolve({ github, core, owner, repo, pr, comment, roo
   // resolving a finding that still reproduces would hide it from the gate.
   const headSha = pr.head && pr.head.sha;
   const shortSha = String(headSha || '').slice(0, 7);
-  const result = await verifyFinding({ github, owner, repo, headSha, root, core });
+  const result = await verifyFinding({ github, owner, repo, headSha, root, core, isOutdated: thread.isOutdated });
   if (result.verdict !== 'resolved') {
     const message = result.verdict === 'still present'
       ? `⚠️ Still present at \`${shortSha}\`: ${result.evidence}. The thread stays open.`
