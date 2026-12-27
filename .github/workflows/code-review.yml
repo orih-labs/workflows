@@ -18,6 +18,16 @@ on:
         required: false
         type: string
         default: ""
+      walkthrough:
+        description: "Generate a concise LLM walkthrough and inject it into the sticky summary"
+        required: false
+        type: string
+        default: "true"
+      scripts_ref:
+        description: "Git ref (branch, tag, or full SHA) of orih-labs/workflows providing .github/scripts"
+        required: false
+        type: string
+        default: "main"
       trigger_coderabbit_when_clean:
         description: "When OCR finishes with 0 findings, trigger @coderabbitai review (or post a manual trigger reminder)"
         required: false
@@ -52,12 +62,14 @@ jobs:
         github.event.issue.pull_request != null &&
         github.event.comment.user.type != 'Bot' &&
         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-        (
-          startsWith(github.event.comment.body, '@orih review') ||
-          startsWith(github.event.comment.body, '@orih full review') ||
-          startsWith(github.event.comment.body, '@orih approve') ||
-          startsWith(github.event.comment.body, '@orih resolve')
-        )
+        startsWith(github.event.comment.body, '@orih')
+      ) ||
+      (
+        github.event_name == 'pull_request_review_comment' &&
+        github.event.action == 'created' &&
+        github.event.comment.user.type != 'Bot' &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+        contains(github.event.comment.body, '@orih')
       )
     concurrency:
       group: open-code-review-${{ github.event.pull_request.number || github.event.issue.number }}
@@ -72,6 +84,8 @@ jobs:
       llm_url: ${{ inputs.llm_url }}
       llm_model: ${{ inputs.llm_model }}
       effort: ${{ inputs.effort }}
+      walkthrough: ${{ inputs.walkthrough }}
+      scripts_ref: ${{ inputs.scripts_ref }}
       trigger_coderabbit_when_clean: ${{ inputs.trigger_coderabbit_when_clean }}
       auto_approve_when_clean: ${{ inputs.auto_approve_when_clean }}
       global_rules_repo: ${{ inputs.global_rules_repo }}
@@ -98,4 +112,5 @@ jobs:
       llm_url: ${{ inputs.llm_url }}
       llm_model: ${{ inputs.llm_model }}
       target_repo: ${{ inputs.global_rules_repo }}
+      scripts_ref: ${{ inputs.scripts_ref }}
     secrets: inherit

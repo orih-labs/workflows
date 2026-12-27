@@ -5,6 +5,8 @@ on:
     types: [opened, reopened, ready_for_review, synchronize]
   issue_comment:
     types: [created]
+  pull_request_review_comment:
+    types: [created]
   pull_request_review:
     types: [submitted]
 
@@ -18,4 +20,6 @@ jobs:
       pull-requests: write
       id-token: write
     uses: ./.github/workflows/code-review.yml
+    with:
+      scripts_ref: ${{ github.event.pull_request.head.sha || github.sha }}
     secrets: inherit

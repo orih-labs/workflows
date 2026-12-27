@@ -1,0 +1,49 @@
+const { isSummaryComment } = require('./bot.cjs');
+
+const FINAL_MARKER = '<!-- ocr-final-status:start -->';
+const FINAL_MARKER_END = '<!-- ocr-final-status:end -->';
+
+async function findSummaryComment(github, { owner, repo, prNumber, appSlug }) {
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    owner,
+    repo,
+    issue_number: prNumber,
+    per_page: 100,
+  });
+  for (let i = comments.length - 1; i >= 0; i--) {
+    if (isSummaryComment(comments[i], appSlug)) return comments[i];
+  }
+  return null;
+}
+
+function leadingMarkerLines(body) {
+  const markers = [];
+  for (const line of String(body || '').split('\n')) {
+    if (/^\s*<!--[^>]*-->\s*$/.test(line)) markers.push(line);
+    else break;
+  }
+  return markers;
+}
+
+function injectAfterLeadingMarkers(body, block) {
+  const lines = String(body || '').split('\n');
+  let i = 0;
+  while (i < lines.length && /^\s*<!--[^>]*-->\s*$/.test(lines[i])) i++;
+  const leading = lines.slice(0, i).join('\n');
+  let rest = lines.slice(i).join('\n');
+  rest = rest.replace(new RegExp(`${FINAL_MARKER}[\\s\\S]*?${FINAL_MARKER_END}\\n?`, 'g'), '');
+  rest = rest.trimStart();
+  const parts = [];
+  if (leading.trim()) parts.push(leading.trimEnd());
+  parts.push(String(block || '').trim());
+  if (rest.trim()) parts.push('---', rest.trim());
+  return `${parts.join('\n\n')}\n`;
+}
+
+module.exports = {
+  FINAL_MARKER,
+  FINAL_MARKER_END,
+  findSummaryComment,
+  leadingMarkerLines,
+  injectAfterLeadingMarkers,
+};
