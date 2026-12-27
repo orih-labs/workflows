@@ -21,6 +21,10 @@ test('unknown, quoted, and false-positive commands are rejected', () => {
   assert.equal(parseCommand('@orih, please review my thoughts', ISSUE_COMMANDS), null);
   assert.equal(parseCommand('quoted @orih review', ISSUE_COMMANDS), null);
   assert.equal(parseCommand('@orih-labs review', ISSUE_COMMANDS), null);
+  assert.equal(parseCommand('@orih zreview', ISSUE_COMMANDS), null);
+  assert.equal(parseCommand('@orih a prove', ISSUE_COMMANDS), null);
+  assert.equal(parseCommand('@orih unapprove', ISSUE_COMMANDS), null);
+  assert.equal(parseCommand('@orih improve', ISSUE_COMMANDS), null);
   assert.equal(parseCommand('@orih explain', INLINE_COMMANDS), 'inline-explain');
   assert.equal(parseCommand('@orih resolve', INLINE_COMMANDS), 'inline-resolve');
 });

@@ -37,31 +37,28 @@ function near(word, target) {
   return distance(word, target) <= 1;
 }
 
-function parseCommand(text, allowed) {
+function commandWords(text) {
   const lower = String(text || '').trimStart().toLowerCase();
-  const mention = lower.match(/^@orih(?=$|[\s,:;!?.])/);
-  if (!mention) return null;
-  const rest = lower.slice('@orih'.length).replace(/^[\s,:;!?.]+/, '');
-  const words = rest
+  if (!lower.match(/^@orih(?=$|[\s,:;!?.])/)) return [];
+  return lower
+    .slice('@orih'.length)
+    .replace(/^[\s,:;!?.]+/, '')
     .split(/\s+/)
     .slice(0, 3)
     .map((word) => word.replace(/[^\p{L}\p{N}-]/gu, ''))
     .filter(Boolean);
-  if (!words.length) return null;
+}
 
-  if (
-    allowed.some(([token]) => token === 'full-review') &&
-    words.length >= 2 &&
-    near(words[0], 'full') &&
-    near(words[1], 'review')
-  ) {
-    return 'full-review';
-  }
-  for (const [token, mode] of allowed) {
-    if (token === 'full-review') continue;
-    if (near(words[0], token)) return mode;
-  }
-  return null;
+function isFullReview(words) {
+  return words.length >= 2 && near(words[0], 'full') && near(words[1], 'review');
+}
+
+function parseCommand(text, allowed) {
+  const words = commandWords(text);
+  if (!words.length) return null;
+  if (allowed.some(([token]) => token === 'full-review') && isFullReview(words)) return 'full-review';
+  const match = allowed.find(([token]) => token !== 'full-review' && near(words[0], token));
+  return match ? match[1] : null;
 }
 
 function detectMode({ event, body }) {
