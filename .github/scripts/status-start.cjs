@@ -15,7 +15,7 @@ const { addReaction } = require('./lib/reactions.cjs');
 function statsLine(env) {
   // Only render the diff summary when every stat is known: a missing addition count must not show as +0.
   const { PR_FILES: files, PR_ADDITIONS: added, PR_DELETIONS: deleted } = env;
-  if (![files, added, deleted].every(Boolean)) return '';
+  if ([files, added, deleted].some((v) => v === undefined || v === null || v === '')) return '';
   return ` · ${files} file(s) (+${added} −${deleted})`;
 }
 

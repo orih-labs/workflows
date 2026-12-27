@@ -109,9 +109,11 @@ test('strips a backup marker even when it precedes the leading markers', () => {
 });
 
 test('keeps surrounding text on a line that mentions the backup marker', () => {
-  const body = [SUMMARY_MARKER, 'mentions <!-- ocr-previous-summary:AAAA --> inline'].join('\n');
+  const token = embedPreviousSummary(`${SUMMARY_MARKER}\nprevious summary`);
+  const body = [SUMMARY_MARKER, `mentions ${token} inline`].join('\n');
   const next = injectAfterLeadingMarkers(body, `${FINAL_MARKER}\nfinal\n${FINAL_MARKER_END}`);
-  assert.match(next, /mentions\s+inline/);
+  assert.match(next, /^mentions\s+inline$/m);
+  assert.doesNotMatch(next, /ocr-previous-summary/);
 });
 
 test('parses extra header lists', () => {

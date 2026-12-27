@@ -74,7 +74,7 @@ function parseRules(rawContent, core) {
     return null;
   }
   if (!parsed || !Array.isArray(parsed.rules)) {
-    core.warning(`LLM response has no \`rules\` array (got ${typeof parsed?.rules}); treating as no new rules.`);
+    core.warning(`LLM response has no \`rules\` array (got ${parsed === null ? 'null' : typeof parsed.rules}); treating as no new rules.`);
     return [];
   }
   return parsed.rules
@@ -195,7 +195,8 @@ async function reportLearnings({ github, owner, sourceRepo, targetRepo, pr, lear
     const tail = `\n\n${shortBlock}\n`;
     const room = Math.max(0, LIMIT - tail.length);
     const cut = withoutOld.slice(0, room);
-    nextBody = (cut.slice(0, cut.lastIndexOf('\n') + 1) || '') + tail;
+    const cutLine = cut.slice(0, cut.lastIndexOf('\n') + 1);
+    nextBody = (cutLine || cut) + tail;
     core.warning('Trimmed sticky summary to fit the GitHub comment limit while keeping the learning PR link.');
   }
   await github.rest.issues.updateComment({

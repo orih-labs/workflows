@@ -191,11 +191,11 @@ async function buildSuccessBody(ctx) {
   if (!stillPlaceholder && ctx.walkthrough && !currentBody.includes(WALKTHROUGH_MARKER)) {
     extras.push(ctx.walkthrough);
   } else if (!stillPlaceholder && env.WALKTHROUGH_ENABLED === 'true' && !ctx.walkthrough) {
-    const reason = !ctx.walkthroughRequested
-      ? 'a walkthrough was not requested'
-      : currentBody.includes(WALKTHROUGH_MARKER)
-        ? 'the status comment already holds a walkthrough'
-        : 'generation failed or OPENCODE_AUTH_TOKEN is unavailable';
+    let reason = 'generation failed';
+    if (currentBody.includes(WALKTHROUGH_MARKER)) reason = 'the status comment already holds a walkthrough';
+    else if ((env.LLM_PROTOCOL || 'openai').toLowerCase() !== 'openai') reason = 'llm_protocol is not openai';
+    else if (!env.OPENCODE_AUTH_TOKEN) reason = 'OPENCODE_AUTH_TOKEN is unavailable';
+    else if (!ocrSuccess) reason = 'the review did not succeed';
     ctx.core.info(`Walkthrough skipped: ${reason}.`);
   }
   const rules = buildRulesDetails(env);

@@ -85,6 +85,7 @@ module.exports = async ({ github, context, core }) => {
     per_page: 100,
   });
   let updated = 0;
+  let failed = 0;
   for (const comment of comments) {
     const body = comment.body || '';
     if (!body.includes(runMarker) || body.includes(ENHANCEMENT_MARKER)) continue;
@@ -97,8 +98,10 @@ module.exports = async ({ github, context, core }) => {
       await github.rest.pulls.updateReviewComment({ owner, repo, comment_id: comment.id, body: nextBody });
       updated += 1;
     } catch (err) {
+      failed += 1;
       core.warning(`Could not enhance inline comment ${comment.id}: ${err.message}`);
     }
   }
-  core.info(`Enhanced ${updated} inline comment(s) from run ${runTag}.`);
+  core.info(`Enhanced ${updated} inline comment(s) from run ${runTag}, ${failed} failed.`);
+  if (failed) core.warning(`Failed to enhance ${failed} inline comment(s); see warnings above.`);
 };
