@@ -37,10 +37,16 @@ async function findSummaryComment(github, { owner, repo, prNumber, appSlug }) {
   return null;
 }
 
+// The transient backup line is crash scaffolding, not a marker to hoist: once a block is
+// injected the previous body it carries is either preserved or obsolete.
+function isLeadingMarker(line) {
+  return /^\s*<!--[^>]*-->\s*$/.test(line) && !line.includes('<!-- ocr-previous-summary:');
+}
+
 function leadingMarkerLines(body) {
   const markers = [];
   for (const line of String(body || '').split('\n')) {
-    if (/^\s*<!--[^>]*-->\s*$/.test(line)) markers.push(line);
+    if (isLeadingMarker(line)) markers.push(line);
     else break;
   }
   return markers;
@@ -49,9 +55,12 @@ function leadingMarkerLines(body) {
 function injectAfterLeadingMarkers(body, block) {
   const lines = String(body || '').split('\n');
   let i = 0;
-  while (i < lines.length && /^\s*<!--[^>]*-->\s*$/.test(lines[i])) i++;
+  while (i < lines.length && isLeadingMarker(lines[i])) i++;
   const leading = lines.slice(0, i).join('\n');
-  let rest = lines.slice(i).join('\n');
+  // Drop backup lines: they are transient crash scaffolding and a stale backup must not
+  // survive a successful injection.
+  const restRaw = lines.slice(i).filter((l) => !l.includes('<!-- ocr-previous-summary:'));
+  let rest = restRaw.join('\n');
   rest = rest.replace(new RegExp(`${FINAL_MARKER}[\\s\\S]*?${FINAL_MARKER_END}\\n?`, 'g'), '');
   rest = rest.trimStart();
   const parts = [];

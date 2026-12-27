@@ -1,5 +1,5 @@
 const { findSummaryComment } = require('./lib/summary.cjs');
-const { callLlm } = require('./lib/llm.cjs');
+const { callLlm, parseExtraBody } = require('./lib/llm.cjs');
 
 const START_MARKER = '<!-- ocr-learnings-added:start -->';
 const END_MARKER = '<!-- ocr-learnings-added:end -->';
@@ -122,7 +122,7 @@ function learningsHeader(owner, ocrRulesPath) {
 
 function buildUpdatedLearnings({ learningsFile, header, owner, sourceRepo, pr, rules }) {
   let updated = learningsFile.exists ? learningsFile.text.trimEnd() + '\n' : header;
-  if (!updated.trimStart().startsWith('# ')) updated = `${header}\n${updated.trimStart()}`;
+  if (!updated.trimStart().startsWith('# ')) updated = `${header}${updated.trimStart()}`;
   const dateStr = new Date().toISOString().slice(0, 10);
   updated += `\n## Learned from ${owner}/${sourceRepo}#${pr.number} (${dateStr})\n\n`;
   for (const r of rules) updated += `- **[${r.category}]** (\`${r.path}\`) ${r.rule}\n`;
@@ -285,7 +285,7 @@ module.exports = async ({ github, context, core }) => {
   const rawContent = await callLlm({
     env: {
       ...process.env,
-      LLM_EXTRA_BODY: JSON.stringify({ thinking: { type: 'disabled' } }),
+      LLM_EXTRA_BODY: JSON.stringify({ ...parseExtraBody(process.env.LLM_EXTRA_BODY), thinking: { type: 'disabled' } }),
     },
     systemPrompt,
     userPrompt,

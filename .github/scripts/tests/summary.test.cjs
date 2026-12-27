@@ -90,6 +90,15 @@ test('round-trips a body that already contains the backup marker literal', () =>
   assert.equal(extractPreviousSummary(wrapper), body);
 });
 
+test('drops the transient backup line once a block is injected', () => {
+  const backup = embedPreviousSummary(`${SUMMARY_MARKER}\nprevious summary`);
+  const body = [SUMMARY_MARKER, `${STATUS_PREFIX}1-1 -->`, backup, '', 'body text'].join('\n');
+  assert.deepEqual(leadingMarkerLines(body), [SUMMARY_MARKER, `${STATUS_PREFIX}1-1 -->`]);
+  const next = injectAfterLeadingMarkers(body, `${FINAL_MARKER}\nfinal\n${FINAL_MARKER_END}`);
+  assert.doesNotMatch(next, /ocr-previous-summary/);
+  assert.match(next, /body text/);
+});
+
 test('parses extra header lists', () => {
   assert.deepEqual(parseExtraHeaders('x-opencode-session=abc, x-other=a=b'), {
     'x-opencode-session': 'abc',
