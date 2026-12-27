@@ -17,10 +17,13 @@ module.exports = async ({ github, context, core }) => {
   // comment (summary, human reply) does not cause an unnecessary repost or a
   // missed trigger for a new commit.
   const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+  // Scope the dedupe window to the commit this run actually reviewed; a push
+  // mid-review would otherwise move pr.head.sha past the posted comment.
+  const reviewedSha = process.env.REVIEWED_HEAD_SHA || pr.head.sha;
   const { data: headCommit } = await github.rest.repos.getCommit({
     owner,
     repo,
-    ref: pr.head.sha,
+    ref: reviewedSha,
   });
   const headCommittedAt = new Date(headCommit.commit.committer.date).getTime();
   const comments = await github.paginate(github.rest.issues.listComments, {
@@ -36,7 +39,7 @@ module.exports = async ({ github, context, core }) => {
       new Date(comment.created_at).getTime() >= headCommittedAt
   );
   if (alreadyPosted) {
-    core.info(`An identical CodeRabbit trigger/reminder already exists for ${pr.head.sha.slice(0, 7)}; skipping.`);
+    core.info(`An identical CodeRabbit trigger/reminder already exists for ${reviewedSha.slice(0, 7)}; skipping.`);
     return;
   }
 

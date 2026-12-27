@@ -1,5 +1,7 @@
 const { hasOcrInlineMarker } = require('./lib/bot.cjs');
 
+const MARKER = '<!-- ocr-auto-resolve-note -->';
+
 async function listReviewThreads(github, { owner, repo, prNumber }) {
   const query = `
     query($owner: String!, $repo: String!, $pr: Int!, $after: String) {
@@ -32,6 +34,57 @@ async function listReviewThreads(github, { owner, repo, prNumber }) {
   return threads;
 }
 
+async function resolveThread(github, threadId) {
+  await github.graphql(
+    `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }`,
+    { id: threadId }
+  );
+}
+
+async function readHeadInfo(github, { owner, repo, prNumber, core }) {
+  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+  const shortSha = pr.head.sha.slice(0, 7);
+  let commitHeadline = '';
+  try {
+    const { data: commit } = await github.rest.repos.getCommit({ owner, repo, ref: pr.head.sha });
+    commitHeadline = (commit.commit.message || '').split('\n')[0].trim();
+  } catch (err) {
+    core.info(`Could not fetch commit message for ${shortSha}: ${err.message}`);
+  }
+  const reason = commitHeadline
+    ? `Resolved automatically: the referenced lines are outdated as of \`${shortSha}\` (${commitHeadline}).`
+    : `Resolved automatically: the referenced lines are outdated as of \`${shortSha}\`.`;
+  return { body: `${MARKER}\n${reason}` };
+}
+
+async function processThread({ github, owner, repo, prNumber, thread, forceResolve, body }) {
+  if (!thread.isOutdated) return null;
+  const comments = thread.comments?.nodes || [];
+  const firstComment = comments[0];
+  if (!firstComment || !firstComment.databaseId) return null;
+  if (!hasOcrInlineMarker(firstComment.body)) return null;
+
+  let resolved = false;
+  if (!thread.isResolved) {
+    if (!forceResolve) return null;
+    await resolveThread(github, thread.id);
+    resolved = true;
+  }
+  // Avoid duplicate resolution replies even after later human replies.
+  if (comments.some((comment) => String(comment.body || '').includes(MARKER))) {
+    return { resolved, replied: false };
+  }
+
+  await github.rest.pulls.createReplyForReviewComment({
+    owner,
+    repo,
+    pull_number: prNumber,
+    comment_id: firstComment.databaseId,
+    body,
+  });
+  return { resolved, replied: true };
+}
+
 module.exports = async ({ github, context, core }) => {
   const prNumber = Number(process.env.PR_NUMBER);
   if (!Number.isInteger(prNumber) || prNumber <= 0) {
@@ -39,56 +92,16 @@ module.exports = async ({ github, context, core }) => {
   }
   const forceResolve = process.env.COMMAND_MODE === 'resolve';
   const { owner, repo } = context.repo;
-  const marker = '<!-- ocr-auto-resolve-note -->';
-
-  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
-  const headSha = pr.head.sha;
-  const shortSha = headSha.slice(0, 7);
-
-  let commitHeadline = '';
-  try {
-    const { data: commit } = await github.rest.repos.getCommit({ owner, repo, ref: headSha });
-    commitHeadline = (commit.commit.message || '').split('\n')[0].trim();
-  } catch (err) {
-    core.info(`Could not fetch commit message for ${shortSha}: ${err.message}`);
-  }
-
+  const { body } = await readHeadInfo({ github, owner, repo, prNumber, core });
   const threads = await listReviewThreads(github, { owner, repo, prNumber });
-  const reason = commitHeadline
-    ? `Resolved automatically: the referenced lines are outdated as of \`${shortSha}\` (${commitHeadline}).`
-    : `Resolved automatically: the referenced lines are outdated as of \`${shortSha}\`.`;
-  const body = `${marker}\n${reason}`;
 
   let resolved = 0;
   let replied = 0;
   for (const thread of threads) {
-    if (!thread.isOutdated) continue;
-    const comments = thread.comments?.nodes || [];
-    const firstComment = comments[0];
-    if (!firstComment || !firstComment.databaseId) continue;
-    if (!hasOcrInlineMarker(firstComment.body)) continue;
-
-    if (forceResolve && !thread.isResolved) {
-      await github.graphql(
-        `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }`,
-        { id: thread.id }
-      );
-      resolved += 1;
-    } else if (!thread.isResolved) {
-      continue;
-    }
-
-    // Avoid duplicate resolution replies even after later human replies.
-    if (comments.some((comment) => String(comment.body || '').includes(marker))) continue;
-
-    await github.rest.pulls.createReplyForReviewComment({
-      owner,
-      repo,
-      pull_number: prNumber,
-      comment_id: firstComment.databaseId,
-      body,
-    });
-    replied += 1;
+    const outcome = await processThread({ github, owner, repo, prNumber, thread, forceResolve, body });
+    if (!outcome) continue;
+    if (outcome.resolved) resolved += 1;
+    if (outcome.replied) replied += 1;
   }
   core.info(`Resolved ${resolved} outdated thread(s); posted explanation on ${replied} OCR thread(s).`);
 };

@@ -191,6 +191,8 @@ async function buildSuccessBody(ctx) {
   if (!stillPlaceholder && walkthroughRequested(env, currentBody)) {
     const walkthrough = await buildWalkthrough(ctx);
     if (walkthrough) extras.push(walkthrough);
+  } else if (!stillPlaceholder && env.WALKTHROUGH_ENABLED === 'true') {
+    ctx.core.warning('Walkthrough skipped: llm_protocol is not openai or OPENCODE_AUTH_TOKEN is unavailable.');
   }
   const rules = buildRulesDetails(env);
   if (rules) extras.push(rules);
@@ -215,10 +217,11 @@ module.exports = async ({ github, context, core }) => {
   const prNumber = Number(env.PR_NUMBER);
   const { owner, repo } = context.repo;
   const appSlug = env.APP_SLUG || '';
-  const runTag = `${env.GITHUB_RUN_ID || context.runId}-${env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
+  const runId = env.GITHUB_RUN_ID || context.runId;
+  const runTag = `${runId}-${env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
   const statusMarker = `${STATUS_PREFIX}${runTag} -->`;
   const runSummaryMarker = `${SUMMARY_RUN_PREFIX}${runTag} -->`;
-  const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
+  const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${runId}`;
   const previousPath = `${env.RUNNER_TEMP || os.tmpdir()}/ocr-previous-summary.md`;
   const reactionKind = env.REACTION_KIND || '';
   const reactionId = env.REACTION_ID || '';
@@ -290,12 +293,15 @@ module.exports = async ({ github, context, core }) => {
     ? await buildSuccessBody({ ...shared, counts, elapsed, stopReason })
     : buildFailureBody(shared);
 
+  let finalized = false;
   try {
     await github.rest.issues.updateComment({ owner, repo, comment_id: comment.id, body: finalBody });
+    finalized = true;
     core.info(`Finalized review status comment ${comment.id}.`);
   } catch (err) {
     core.warning(`Could not finalize review status comment: ${err.message}`);
   }
   await cleanupReaction();
-  await addFinalReaction(ocrSuccess && !stopReason ? (counts.total === 0 ? 'hooray' : 'rocket') : 'confused');
+  // A failed update leaves the in-progress placeholder in place; do not react as success.
+  await addFinalReaction(finalized && ocrSuccess && !stopReason ? (counts.total === 0 ? 'hooray' : 'rocket') : 'confused');
 };

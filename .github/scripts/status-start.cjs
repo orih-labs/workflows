@@ -17,9 +17,9 @@ function statsLine(env) {
   return ` · ${env.PR_FILES} file(s) (+${env.PR_ADDITIONS || '0'} −${env.PR_DELETIONS || '0'})`;
 }
 
-function buildStatusBody({ env, context, owner, repo, statusMarker, existingBody, previousBody }) {
+function buildStatusBody({ env, context, owner, repo, runId, statusMarker, existingBody, previousBody }) {
   const shortSha = (env.HEAD_SHA || '').slice(0, 7) || 'unknown';
-  const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
+  const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${runId}`;
   const modeLabel = env.MODE === 'full-review' ? 'Full review' : 'Incremental review';
   const startedLine = env.EVENT_NAME === 'issue_comment'
     ? '- [x] Command received'
@@ -73,6 +73,7 @@ module.exports = async ({ github, context, core }) => {
   const { owner, repo } = context.repo;
   const appSlug = env.APP_SLUG || '';
   const runTag = `${env.GITHUB_RUN_ID || context.runId}-${env.GITHUB_RUN_ATTEMPT || context.runAttempt}`;
+  const runId = env.GITHUB_RUN_ID || context.runId;
   const statusMarker = `${STATUS_PREFIX}${runTag} -->`;
   const startedAt = Date.now();
 
@@ -110,7 +111,7 @@ module.exports = async ({ github, context, core }) => {
       repo,
       prNumber,
       existing,
-      body: buildStatusBody({ env, context, owner, repo, statusMarker, existingBody, previousBody }),
+      body: buildStatusBody({ env, context, owner, repo, runId, statusMarker, existingBody, previousBody }),
     });
 
   core.setOutput('comment_id', commentId || '');

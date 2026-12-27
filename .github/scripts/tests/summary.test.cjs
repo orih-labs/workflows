@@ -73,6 +73,23 @@ test('embeds and extracts a durable previous-summary backup', () => {
   assert.equal(extractPreviousSummary('no backup here'), '');
 });
 
+test('degrades safely on oversized or malformed previous-summary payloads', () => {
+  assert.equal(embedPreviousSummary(''), '');
+  assert.equal(embedPreviousSummary('a'.repeat(42001)), '');
+  assert.equal(extractPreviousSummary('<!-- ocr-previous-summary:AAAA -->'), '');
+  assert.equal(
+    extractPreviousSummary(`<!-- ocr-previous-summary:${Buffer.from('not a summary').toString('base64')} -->`),
+    '',
+  );
+});
+
+test('round-trips a body that already contains the backup marker literal', () => {
+  const body = `${SUMMARY_MARKER}\nmentions <!-- ocr-previous-summary:AAAA --> inline`;
+  const wrapper = embedPreviousSummary(body);
+  assert.equal(extractPreviousSummary(`x\n${wrapper}`), body);
+  assert.equal(extractPreviousSummary(wrapper), body);
+});
+
 test('parses extra header lists', () => {
   assert.deepEqual(parseExtraHeaders('x-opencode-session=abc, x-other=a=b'), {
     'x-opencode-session': 'abc',

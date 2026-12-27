@@ -369,6 +369,7 @@ jobs:
           PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
           CODERABBIT_COMMAND: ${{ inputs.coderabbit_command }}
           HAS_TRIGGER_PAT: ${{ secrets.CODERABBIT_TRIGGER_TOKEN != '' }}
+          REVIEWED_HEAD_SHA: ${{ steps.ctx.outputs.head_sha }}
         with:
           github-token: ${{ secrets.CODERABBIT_TRIGGER_TOKEN != '' && secrets.CODERABBIT_TRIGGER_TOKEN || steps.app-token.outputs.token }}
           script: |

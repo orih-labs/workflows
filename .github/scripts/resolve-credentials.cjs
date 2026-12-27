@@ -38,32 +38,30 @@ async function exchangeOidc({ clientId, requestUrl, requestToken }) {
   return data.access_token;
 }
 
+async function resolveToken(env) {
+  const apiKey = env.SECRET_OPENCODE_API_KEY || '';
+  const clientId = env.SECRET_OPENCODE_CLIENT_ID || '';
+  if (apiKey) return apiKey;
+  if (!clientId) throw new Error('Neither OPENCODE_API_KEY nor OPENCODE_CLIENT_ID is set');
+  return exchangeOidc({
+    clientId,
+    requestUrl: env.ACTIONS_ID_TOKEN_REQUEST_URL,
+    requestToken: env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+  });
+}
+
+function sessionHeaders(env) {
+  const llmUrl = env.INPUT_LLM_URL || '';
+  if (!llmUrl.includes('opencode.ai/inference/go/') && !llmUrl.includes('opencode.ai/zen/go/')) return '';
+  const suffix = env.PR_NUMBER || env.GITHUB_RUN_ID || 'run';
+  const repoId = env.REPO_ID || 'repository';
+  return `x-opencode-session=ses_${repoId}_${suffix}`;
+}
+
 module.exports = async ({ core }) => {
-  let token = process.env.SECRET_OPENCODE_API_KEY || '';
-  const clientId = process.env.SECRET_OPENCODE_CLIENT_ID || '';
-  if (!token && clientId) {
-    token = await exchangeOidc({
-      clientId,
-      requestUrl: process.env.ACTIONS_ID_TOKEN_REQUEST_URL,
-      requestToken: process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
-    });
-  }
-  if (!token) {
-    throw new Error('Neither OPENCODE_API_KEY nor OPENCODE_CLIENT_ID is set');
-  }
-
+  const env = process.env;
+  const token = await resolveToken(env);
   core.setSecret(token);
-  fs.appendFileSync(process.env.GITHUB_ENV, `OPENCODE_AUTH_TOKEN=${token}\n`);
-
-  const llmUrl = process.env.INPUT_LLM_URL || '';
-  let extraHeaders = '';
-  if (
-    llmUrl.includes('opencode.ai/inference/go/') ||
-    llmUrl.includes('opencode.ai/zen/go/')
-  ) {
-    const suffix = process.env.PR_NUMBER || process.env.GITHUB_RUN_ID || 'run';
-    const repoId = process.env.REPO_ID || 'repository';
-    extraHeaders = `x-opencode-session=ses_${repoId}_${suffix}`;
-  }
-  core.setOutput('extra_headers', extraHeaders);
+  fs.appendFileSync(env.GITHUB_ENV, `OPENCODE_AUTH_TOKEN=${token}\n`);
+  core.setOutput('extra_headers', sessionHeaders(env));
 };
