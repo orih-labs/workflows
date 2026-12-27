@@ -3,9 +3,12 @@ const MAX_COMMENT_LENGTH = 64000;
 
 function stripHtmlTags(text) {
   // Keep code spans and fenced blocks verbatim so `Promise<string>` survives.
+  // Private-use sentinel built at runtime: no control-character escape in source.
+  const sentinel = String.fromCharCode(0xe000);
   const code = [];
-  const masked = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (match) => `\u0000${code.push(match) - 1}\u0000`);
-  return masked.replace(/<[^>]+>/g, '').replace(/\u0000(\d+)\u0000/g, (_, index) => code[index]);
+  const masked = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (match) => `${sentinel}${code.push(match) - 1}${sentinel}`);
+  const restore = new RegExp(`${sentinel}(\\d+)${sentinel}`, 'g');
+  return masked.replace(/<[^>]+>/g, '').replace(restore, (_, index) => code[index]);
 }
 
 function plainFinding(body) {
