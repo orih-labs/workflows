@@ -101,7 +101,7 @@ module.exports = async ({ github, context, core }) => {
   }
   const forceResolve = process.env.COMMAND_MODE === 'resolve';
   const { owner, repo } = context.repo;
-  const { body } = await readHeadInfo({ github, owner, repo, prNumber, core });
+  const { body } = await readHeadInfo(github, { owner, repo, prNumber, core });
   const threads = await listReviewThreads(github, { owner, repo, prNumber });
 
   let resolved = 0;
