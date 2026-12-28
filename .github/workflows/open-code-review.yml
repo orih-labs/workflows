@@ -64,10 +64,25 @@ on:
         type: string
         default: "inclusive_iou"
       route_severity_below:
-        description: "Route findings at-or-below this severity (critical, high, medium, low) from inline comments to the sticky summary"
+        description: "Optional severity threshold (critical, high, medium, low) for routing findings to the sticky summary. Empty keeps every finding inline."
         required: false
         type: string
-        default: "medium"
+        default: ""
+      route_categories:
+        description: "Optional comma-separated categories (bug, security, performance, maintainability, test, style, documentation, other) routed to the sticky summary. Empty keeps every finding inline."
+        required: false
+        type: string
+        default: ""
+      walkthrough:
+        description: "Generate a concise LLM walkthrough and inject it into the sticky summary (requires an OpenAI-compatible llm_protocol)"
+        required: false
+        type: string
+        default: "true"
+      scripts_ref:
+        description: "Optional full 40-character commit SHA of orih-labs/workflows providing .github/scripts. Empty uses the commit of this workflow (job.workflow_sha). Branch and tag names are rejected."
+        required: false
+        type: string
+        default: ""
       trigger_coderabbit_when_clean:
         description: "When OCR finishes with 0 findings, trigger @coderabbitai review (or post a manual trigger reminder)"
         required: false
@@ -120,40 +135,74 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ (inputs.global_rules_repo != '' && inputs.global_rules_repo != github.event.repository.name) && format('{0},{1}', github.event.repository.name, inputs.global_rules_repo) || github.event.repository.name }}
 
+      - name: Resolve workflow scripts commit
+        id: scripts
+        env:
+          INPUT_SCRIPTS_REF: ${{ inputs.scripts_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          ref="${INPUT_SCRIPTS_REF:-$WORKFLOW_SHA}"
+          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::scripts_ref must be a full 40-character commit SHA (got '${ref}')"
+            exit 1
+          fi
+          echo "sha=${ref}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository || 'orih-labs/workflows' }}
+          ref: ${{ steps.scripts.outputs.sha }}
+          path: .ocr-workflows
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Stage workflow scripts
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const src = path.resolve('.ocr-workflows/.github/scripts');
+            const dest = path.join(process.env.RUNNER_TEMP, 'ocr-scripts');
+            if (!fs.existsSync(src)) throw new Error(`Workflow scripts not found at ${src}`);
+            fs.rmSync(dest, { recursive: true, force: true });
+            fs.cpSync(src, dest, { recursive: true });
+            fs.rmSync(path.resolve('.ocr-workflows'), { recursive: true, force: true });
+            core.info(`Staged OpenCodeReview scripts in ${dest}`);
+
       - name: Detect command mode
         id: cmd
-        shell: bash
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action || '' }}
           COMMENT_BODY: ${{ github.event.comment.body || '' }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || '' }}
-        run: |
-          set -euo pipefail
-          mode="review"
-          checkpoint="true"
-          incremental="true"
-          if [ "$EVENT_NAME" = "issue_comment" ]; then
-            case "$COMMENT_BODY" in
-              "@orih full review"*)
-                mode="full-review"
-                checkpoint="false"
-                incremental="false"
-                ;;
-              "@orih approve"*)
-                mode="approve"
-                ;;
-              "@orih resolve"*)
-                mode="resolve"
-                ;;
-              *)
-                mode="review"
-                ;;
-            esac
-          fi
-          echo "mode=${mode}" >> "$GITHUB_OUTPUT"
-          echo "checkpoint_range=${checkpoint}" >> "$GITHUB_OUTPUT"
-          echo "incremental=${incremental}" >> "$GITHUB_OUTPUT"
-          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          COMMENT_ID: ${{ github.event.comment.id || '' }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/detect-command.cjs`)({ github, context, core });
+
+      - name: Resolve OpenCode credentials
+        id: creds
+        if: >-
+          steps.cmd.outputs.mode == 'review' ||
+          steps.cmd.outputs.mode == 'full-review' ||
+          steps.cmd.outputs.mode == 'inline-explain' ||
+          steps.cmd.outputs.mode == 'inline-resolve'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          INPUT_LLM_URL: ${{ inputs.llm_url }}
+          SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+          SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          REPO_ID: ${{ github.repository_id }}
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/resolve-credentials.cjs`)({ github, context, core });
 
       - name: Checkout repository
         if: steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review'
@@ -162,184 +211,44 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve PR context, merged OCR rules, and OpenCode credentials
+      - name: Resolve PR context, merged OCR rules, and background
         id: ctx
         if: steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review'
-        shell: bash
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          INPUT_LLM_URL: ${{ inputs.llm_url }}
           INPUT_GLOBAL_REPO: ${{ inputs.global_rules_repo }}
           INPUT_GLOBAL_RULES_PATH: ${{ inputs.global_rules_path }}
           INPUT_LOCAL_RULES_PATH: ${{ inputs.ocr_rules_path }}
-          SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
-          SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           REPO_OWNER: ${{ github.repository_owner }}
-          REPO_ID: ${{ github.repository_id }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
-        run: |
-          set -euo pipefail
+          EVENT_BASE_REF: ${{ github.event.pull_request.base.ref || '' }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/resolve-context.cjs`)({ github, context, core });
 
-          # Exchange GitHub OIDC token for a short-lived OpenCode API key when OPENCODE_CLIENT_ID is set
-          OPENCODE_TOKEN="$SECRET_OPENCODE_API_KEY"
-          if [ -z "$OPENCODE_TOKEN" ] && [ -n "$SECRET_OPENCODE_CLIENT_ID" ]; then
-            oidc=$(curl -sSf --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://opencode.ai/console" | jq -r .value)
-            OPENCODE_TOKEN=$(curl -sSf https://opencode.ai/console/auth/oauth/token \
-              -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
-              -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
-              -d client_id="$SECRET_OPENCODE_CLIENT_ID" \
-              -d subject_token="$oidc" | jq -r .access_token)
-            if [ -z "$OPENCODE_TOKEN" ] || [ "$OPENCODE_TOKEN" = "null" ]; then
-              echo "::error::Failed to exchange OIDC token for OpenCode access token"
-              exit 1
-            fi
-          fi
-          if [ -z "$OPENCODE_TOKEN" ]; then
-            echo "::error::Neither OPENCODE_API_KEY nor OPENCODE_CLIENT_ID is set"
-            exit 1
-          fi
-          echo "::add-mask::$OPENCODE_TOKEN"
-          printf 'OPENCODE_AUTH_TOKEN=%s\n' "$OPENCODE_TOKEN" >> "$GITHUB_ENV"
-
-          # OpenCode Go requires a stable x-opencode-session header per PR conversation
-          extra_headers=""
-          if [[ "$INPUT_LLM_URL" == *"opencode.ai/inference/go/"* ]] || [[ "$INPUT_LLM_URL" == *"opencode.ai/zen/go/"* ]]; then
-            extra_headers="x-opencode-session=ses_${REPO_ID}_${PR_NUMBER:-${GITHUB_RUN_ID}}"
-          fi
-          echo "extra_headers=${extra_headers}" >> "$GITHUB_OUTPUT"
-
-          # Fetch global OCR rules from global_rules_repo and merge with optional local repo rules
-          global_tmp="${RUNNER_TEMP}/ocr-global-rule.json"
-          merged_tmp="${RUNNER_TEMP}/ocr-merged-rule.json"
-          echo '{"rules":[]}' > "$global_tmp"
-
-          if [ -n "$INPUT_GLOBAL_REPO" ] && [ -n "$INPUT_GLOBAL_RULES_PATH" ]; then
-            http_status=$(curl -sS -o "$global_tmp" -w "%{http_code}" \
-              -H "Authorization: Bearer ${APP_TOKEN}" \
-              -H "Accept: application/vnd.github.raw" \
-              "https://api.github.com/repos/${REPO_OWNER}/${INPUT_GLOBAL_REPO}/contents/${INPUT_GLOBAL_RULES_PATH}" || true)
-            if [ "$http_status" != "200" ]; then
-              echo "::warning::Could not fetch global rules (${REPO_OWNER}/${INPUT_GLOBAL_REPO}/${INPUT_GLOBAL_RULES_PATH}, HTTP ${http_status}); continuing without global rules."
-              echo '{"rules":[]}' > "$global_tmp"
-            fi
-          fi
-
-          local_file=""
-          if [ -n "$INPUT_LOCAL_RULES_PATH" ] && [ -f "$INPUT_LOCAL_RULES_PATH" ]; then
-            local_file="$INPUT_LOCAL_RULES_PATH"
-          fi
-
-          if [ -n "$local_file" ]; then
-            jq -s '{rules: (((.[0].rules // []) + (.[1].rules // [])))}' "$global_tmp" "$local_file" > "$merged_tmp"
-          else
-            jq '{rules: (.rules // [])}' "$global_tmp" > "$merged_tmp"
-          fi
-
-          rule_count=$(jq '.rules | length' "$merged_tmp")
-          rules_file=""
-          if [ "$rule_count" -gt 0 ]; then
-            rules_file="$merged_tmp"
-            echo "Loaded ${rule_count} merged OCR rule(s)."
-          else
-            echo "No custom OCR rules found; using built-in ruleset only."
-          fi
-
-          echo "rules_file=${rules_file}" >> "$GITHUB_OUTPUT"
-          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
-
-          # Fetch referenced same-org reusable workflows for background context so OCR can inspect them
-          bg_tmp="${RUNNER_TEMP}/ocr-background.txt"
-          : > "$bg_tmp"
-          if [ -n "$PR_NUMBER" ] && [ -n "$REPO_OWNER" ]; then
-            BG_OUT="$bg_tmp" node -e '
-              const fs = require("fs");
-              const owner = process.env.REPO_OWNER;
-              const repo = process.env.GITHUB_REPOSITORY.split("/")[1];
-              const pr = process.env.PR_NUMBER;
-              const token = process.env.APP_TOKEN;
-              const headers = { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.raw" };
-              const escapedOwner = owner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-              async function main() {
-                const prResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}`, {
-                  headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
-                });
-                const headSha = prResp.ok ? (await prResp.json()).head?.sha : null;
-
-                const filesResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/pulls/${pr}/files?per_page=100`, {
-                  headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
-                });
-                if (!filesResp.ok) return;
-                const files = await filesResp.json();
-                const wfFiles = files
-                  .filter((f) => f.status !== "removed" && /^\.github\/workflows\/[A-Za-z0-9._-]+\.ya?ml$/.test(f.filename))
-                  .slice(0, 10);
-
-                const refs = new Map();
-                const re = new RegExp(`uses:\\s*${escapedOwner}/([A-Za-z0-9._-]+)/(\\.github/workflows/[A-Za-z0-9._/-]+\\.ya?ml)@([A-Za-z0-9._-]+)`, "g");
-                for (const wf of wfFiles) {
-                  let text = "";
-                  if (fs.existsSync(wf.filename)) {
-                    text = fs.readFileSync(wf.filename, "utf8");
-                  } else if (headSha) {
-                    const wfResp = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${wf.filename}?ref=${encodeURIComponent(headSha)}`, { headers });
-                    if (wfResp.ok) text = await wfResp.text();
-                  }
-                  if (!text) continue;
-                  let m;
-                  while ((m = re.exec(text)) !== null) {
-                    const key = `${m[1]}/${m[2]}@${m[3]}`;
-                    refs.set(key, { r: m[1], p: m[2], s: m[3] });
-                  }
-                }
-
-                const chunks = [];
-                let totalBytes = 0;
-                const visited = new Set();
-                const queue = Array.from(refs.values());
-                while (queue.length > 0 && visited.size < 4 && totalBytes < 32000) {
-                  const item = queue.shift();
-                  const key = `${item.r}/${item.p}@${item.s}`;
-                  if (visited.has(key)) continue;
-                  visited.add(key);
-
-                  const resp = await fetch(`https://api.github.com/repos/${owner}/${item.r}/contents/${item.p}?ref=${encodeURIComponent(item.s)}`, { headers });
-                  if (!resp.ok) continue;
-                  const body = await resp.text();
-                  const slice = body.slice(0, Math.max(0, 32000 - totalBytes));
-                  if (!slice) break;
-                  chunks.push(`### Referenced reusable workflow: ${owner}/${key}\n\`\`\`yaml\n${slice}\n\`\`\``);
-                  totalBytes += slice.length;
-
-                  const localRe = /uses:\s*\.\/(\.github\/workflows\/[A-Za-z0-9._/-]+\.ya?ml)/g;
-                  let lm;
-                  while ((lm = localRe.exec(body)) !== null) {
-                    queue.push({ r: item.r, p: lm[1], s: item.s });
-                  }
-                }
-
-                if (chunks.length > 0) {
-                  const out = "Referenced organization reusable workflows (read from the exact pinned ref):\n\n" + chunks.join("\n\n");
-                  fs.writeFileSync(process.env.BG_OUT, out, "utf8");
-                  console.log(`Loaded ${chunks.length} referenced reusable workflow(s) into OCR background (${totalBytes} bytes).`);
-                }
-              }
-              main().catch((e) => console.log(`::warning::Failed to load reusable workflow background: ${e.message}`));
-            ' || true
-          fi
-
-          if [ -s "$bg_tmp" ]; then
-            delimiter="OCR_BG_$(date +%s%N)"
-            {
-              echo "background<<${delimiter}"
-              cat "$bg_tmp"
-              echo ""
-              echo "${delimiter}"
-            } >> "$GITHUB_OUTPUT"
-          else
-            echo "background=" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Start review status comment
+        id: review_status_start
+        if: steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
+          MODE: ${{ steps.cmd.outputs.mode }}
+          EVENT_NAME: ${{ github.event_name }}
+          TRIGGER_COMMENT_ID: ${{ steps.cmd.outputs.trigger_comment_id }}
+          BASE_REF: ${{ steps.ctx.outputs.base_ref }}
+          HEAD_SHA: ${{ steps.ctx.outputs.head_sha }}
+          PR_FILES: ${{ steps.ctx.outputs.pr_files }}
+          PR_ADDITIONS: ${{ steps.ctx.outputs.pr_additions }}
+          PR_DELETIONS: ${{ steps.ctx.outputs.pr_deletions }}
+          RULE_COUNT: ${{ steps.ctx.outputs.rule_count }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/status-start.cjs`)({ github, context, core });
 
       - name: Run OpenCodeReview
         id: ocr
@@ -351,7 +260,7 @@ jobs:
           llm_model: ${{ inputs.llm_model }}
           llm_protocol: ${{ inputs.llm_protocol }}
           llm_use_anthropic: ${{ inputs.llm_protocol == 'anthropic' && 'true' || 'false' }}
-          llm_extra_headers: ${{ steps.ctx.outputs.extra_headers }}
+          llm_extra_headers: ${{ steps.creds.outputs.extra_headers }}
           llm_extra_body: ${{ inputs.llm_extra_body }}
           llm_timeout: ${{ inputs.llm_timeout }}
           language: ${{ inputs.language }}
@@ -361,119 +270,60 @@ jobs:
           ocr_version: ${{ inputs.ocr_version }}
           incremental_overlap_mode: ${{ inputs.incremental_overlap_mode }}
           route_severity_below: ${{ inputs.route_severity_below }}
+          route_categories: ${{ inputs.route_categories }}
+          stream_progress: "true"
           github_token: ${{ steps.app-token.outputs.token }}
           pr_number: ${{ steps.cmd.outputs.pr_number }}
+          base_ref: ${{ steps.ctx.outputs.base_ref }}
+          head_sha: ${{ steps.ctx.outputs.head_sha }}
           sticky_summary: "true"
           incremental: ${{ steps.cmd.outputs.incremental }}
           checkpoint_range: ${{ steps.cmd.outputs.checkpoint_range }}
+          full_review: ${{ steps.cmd.outputs.full_review }}
           resolve_outdated: "true"
 
-      - name: Resolve and explain outdated OCR threads
+      - name: Add inline comment footer and AI agent prompt
         if: >-
           success() &&
-          steps.cmd.outputs.pr_number != '' &&
-          (
-            steps.cmd.outputs.mode == 'resolve' ||
-            (
-              (steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review') &&
-              steps.ocr.outputs.comments_resolved != '0' &&
-              steps.ocr.outputs.comments_resolved != ''
-            )
-          )
+          (steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review') &&
+          steps.cmd.outputs.pr_number != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
-          COMMAND_MODE: ${{ steps.cmd.outputs.mode }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
-            const prNumber = Number(process.env.PR_NUMBER);
-            const forceResolve = process.env.COMMAND_MODE === 'resolve';
-            const { owner, repo } = context.repo;
-            const marker = '<!-- ocr-auto-resolve-note -->';
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/enhance-inline-comments.cjs`)({ github, context, core });
 
-            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
-            const headSha = pr.head.sha;
-            const shortSha = headSha.slice(0, 7);
+      - name: Acknowledge approve/resolve command
+        id: command_ack
+        if: >-
+          steps.cmd.outputs.mode == 'approve' ||
+          steps.cmd.outputs.mode == 'resolve'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          TRIGGER_COMMENT_ID: ${{ steps.cmd.outputs.trigger_comment_id }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/ack-command.cjs`)({ github, context, core });
 
-            let commitHeadline = '';
-            try {
-              const { data: commit } = await github.rest.repos.getCommit({ owner, repo, ref: headSha });
-              commitHeadline = (commit.commit.message || '').split('\n')[0].trim();
-            } catch (err) {
-              core.info(`Could not fetch commit message for ${shortSha}: ${err.message}`);
-            }
-
-            const query = `
-              query($owner: String!, $repo: String!, $pr: Int!) {
-                repository(owner: $owner, name: $repo) {
-                  pullRequest(number: $pr) {
-                    reviewThreads(first: 100) {
-                      nodes {
-                        id
-                        isResolved
-                        isOutdated
-                        first: comments(first: 1) {
-                          nodes {
-                            databaseId
-                            body
-                          }
-                        }
-                        last: comments(last: 1) {
-                          nodes {
-                            body
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            `;
-
-            const result = await github.graphql(query, { owner, repo, pr: prNumber });
-            const threads = result?.repository?.pullRequest?.reviewThreads?.nodes || [];
-
-            const reason = commitHeadline
-              ? `Resolved automatically: the referenced lines are outdated as of \`${shortSha}\` (${commitHeadline}).`
-              : `Resolved automatically: the referenced lines are outdated as of \`${shortSha}\`.`;
-            const body = `${marker}\n${reason}`;
-
-            let resolved = 0;
-            let replied = 0;
-            for (const thread of threads) {
-              if (!thread.isOutdated) continue;
-              const firstComment = thread.first?.nodes?.[0];
-              const lastComment = thread.last?.nodes?.[0];
-              if (!firstComment || !firstComment.databaseId) continue;
-              // Only touch threads created by OpenCodeReview
-              if (!firstComment.body || !firstComment.body.includes('<!-- ocr-')) continue;
-
-              if (forceResolve && !thread.isResolved) {
-                await github.graphql(
-                  `mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }`,
-                  { id: thread.id }
-                );
-                resolved += 1;
-              } else if (!thread.isResolved) {
-                continue;
-              }
-
-              // Avoid duplicate resolution replies
-              if (lastComment && lastComment.body && lastComment.body.includes(marker)) continue;
-
-              await github.rest.pulls.createReplyForReviewComment({
-                owner,
-                repo,
-                pull_number: prNumber,
-                comment_id: firstComment.databaseId,
-                body,
-              });
-              replied += 1;
-            }
-            core.info(`Resolved ${resolved} outdated thread(s); posted explanation on ${replied} OCR thread(s).`);
+      - name: Resolve and explain outdated OCR threads
+        id: resolve_outdated
+        if: >-
+          success() &&
+          steps.cmd.outputs.pr_number != '' &&
+          steps.cmd.outputs.mode == 'resolve'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/resolve-outdated.cjs`)({ github, context, core });
 
       - name: Auto-approve PR when OCR is clean
+        id: approve
         if: >-
           success() &&
           steps.cmd.outputs.pr_number != '' &&
@@ -483,94 +333,121 @@ jobs:
               inputs.auto_approve_when_clean == 'true' &&
               (steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review') &&
               steps.ocr.outputs.comments_total == '0' &&
-              (steps.ocr.outputs.comments_failed == '0' || steps.ocr.outputs.comments_failed == '')
+              (steps.ocr.outputs.comments_failed == '0' || steps.ocr.outputs.comments_failed == '') &&
+              steps.ocr.outputs.publication_stop_reason == ''
             )
           )
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
           COMMAND_MODE: ${{ steps.cmd.outputs.mode }}
+          REVIEWED_HEAD_SHA: ${{ steps.ctx.outputs.head_sha }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
-            const prNumber = Number(process.env.PR_NUMBER);
-            const isExplicit = process.env.COMMAND_MODE === 'approve';
-            const { owner, repo } = context.repo;
-            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
-            const headSha = pr.head.sha;
-            const marker = '<!-- ocr-auto-approve -->';
-
-            // Avoid duplicate approvals for the same commit
-            const reviews = await github.paginate(github.rest.pulls.listReviews, {
-              owner,
-              repo,
-              pull_number: prNumber,
-              per_page: 100,
-            });
-            const alreadyApproved = reviews.some(
-              (r) => r.state === 'APPROVED' && r.commit_id === headSha && r.body && r.body.includes(marker)
-            );
-            if (alreadyApproved) {
-              core.info(`PR #${prNumber} is already auto-approved for commit ${headSha.slice(0, 7)}; skipping.`);
-              return;
-            }
-
-            const approvalBody = isExplicit
-              ? `${marker}\nApproved on explicit \`@orih approve\` request for \`${headSha.slice(0, 7)}\`.`
-              : `${marker}\nApproved automatically by OpenCodeReview — no findings on \`${headSha.slice(0, 7)}\`.`;
-
-            await github.rest.pulls.createReview({
-              owner,
-              repo,
-              pull_number: prNumber,
-              commit_id: headSha,
-              event: 'APPROVE',
-              body: approvalBody,
-            });
-            core.info(`Approved PR #${prNumber} for commit ${headSha.slice(0, 7)}.`);
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/auto-approve.cjs`)({ github, context, core });
 
       - name: Trigger CodeRabbit when OCR is clean
+        id: trigger_coderabbit
         if: >-
           success() &&
           inputs.trigger_coderabbit_when_clean == 'true' &&
           (steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review') &&
           steps.ocr.outputs.comments_total == '0' &&
+          steps.ocr.outputs.publication_stop_reason == '' &&
           steps.cmd.outputs.pr_number != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
           CODERABBIT_COMMAND: ${{ inputs.coderabbit_command }}
           HAS_TRIGGER_PAT: ${{ secrets.CODERABBIT_TRIGGER_TOKEN != '' }}
+          REVIEWED_HEAD_SHA: ${{ steps.ctx.outputs.head_sha }}
         with:
           github-token: ${{ secrets.CODERABBIT_TRIGGER_TOKEN != '' && secrets.CODERABBIT_TRIGGER_TOKEN || steps.app-token.outputs.token }}
           script: |
-            const prNumber = Number(process.env.PR_NUMBER);
-            const command = process.env.CODERABBIT_COMMAND;
-            const hasPat = process.env.HAS_TRIGGER_PAT === 'true';
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/trigger-coderabbit.cjs`)({ github, context, core });
 
-            const body = hasPat
-              ? command
-              : `OpenCodeReview completed with no new findings. Comment \`${command}\` to run the final CodeRabbit check.`;
+      - name: Handle inline review thread command
+        id: inline_command
+        if: >-
+          steps.cmd.outputs.mode == 'inline-resolve' ||
+          steps.cmd.outputs.mode == 'inline-explain'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          MODE: ${{ steps.cmd.outputs.mode }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          LLM_URL: ${{ inputs.llm_url }}
+          LLM_MODEL: ${{ inputs.llm_model }}
+          LLM_PROTOCOL: ${{ inputs.llm_protocol }}
+          LLM_TIMEOUT: ${{ inputs.llm_timeout }}
+          LLM_EXTRA_BODY: ${{ inputs.llm_extra_body }}
+          LLM_EXTRA_HEADERS: ${{ steps.creds.outputs.extra_headers }}
+          LANGUAGE: ${{ inputs.language }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/inline-command.cjs`)({ github, context, core });
 
-            // Avoid duplicate reminder/trigger comments on consecutive clean runs
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: prNumber,
-              per_page: 10,
-            });
-            const last = comments[comments.length - 1];
-            if (last && last.body && last.body.trim() === body.trim()) {
-              core.info('Identical trigger/reminder comment already posted; skipping.');
-              return;
-            }
+      - name: Finalize review status comment
+        id: review_status_finalize
+        if: >-
+          always() &&
+          (steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review') &&
+          steps.cmd.outputs.pr_number != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_NUMBER: ${{ steps.cmd.outputs.pr_number }}
+          MODE: ${{ steps.cmd.outputs.mode }}
+          STATUS_COMMENT_ID: ${{ steps.review_status_start.outputs.comment_id }}
+          START_EPOCH: ${{ steps.review_status_start.outputs.start_epoch }}
+          REACTION_KIND: ${{ steps.review_status_start.outputs.reaction_kind }}
+          REACTION_ID: ${{ steps.review_status_start.outputs.reaction_id }}
+          TRIGGER_COMMENT_ID: ${{ steps.cmd.outputs.trigger_comment_id }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          OCR_OUTCOME: ${{ steps.ocr.outcome }}
+          OCR_RANGE_REASON: ${{ steps.ocr.outputs.range_reason }}
+          OCR_RANGE_SUMMARY: ${{ steps.ocr.outputs.range_summary }}
+          COMMENTS_TOTAL: ${{ steps.ocr.outputs.comments_total }}
+          COMMENTS_INLINE: ${{ steps.ocr.outputs.comments_inline }}
+          COMMENTS_ROUTED: ${{ steps.ocr.outputs.comments_routed }}
+          COMMENTS_SKIPPED: ${{ steps.ocr.outputs.comments_skipped }}
+          COMMENTS_FAILED: ${{ steps.ocr.outputs.comments_failed }}
+          PUBLICATION_STOP_REASON: ${{ steps.ocr.outputs.publication_stop_reason }}
+          APPROVE_OUTCOME: ${{ steps.approve.outcome }}
+          AUTO_RESOLVED: ${{ steps.ocr.outputs.comments_resolved }}
+          TRIGGER_OUTCOME: ${{ steps.trigger_coderabbit.outcome }}
+          RULE_COUNT: ${{ steps.ctx.outputs.rule_count }}
+          RULES_SUMMARY_PATH: ${{ steps.ctx.outputs.rules_summary_path }}
+          BASE_REF: ${{ steps.ctx.outputs.base_ref }}
+          HEAD_SHA: ${{ steps.ctx.outputs.head_sha }}
+          WALKTHROUGH_ENABLED: ${{ inputs.walkthrough }}
+          LLM_URL: ${{ inputs.llm_url }}
+          LLM_MODEL: ${{ inputs.llm_model }}
+          LLM_PROTOCOL: ${{ inputs.llm_protocol }}
+          LLM_TIMEOUT: ${{ inputs.llm_timeout }}
+          LLM_EXTRA_BODY: ${{ inputs.llm_extra_body }}
+          LLM_EXTRA_HEADERS: ${{ steps.creds.outputs.extra_headers }}
+          LANGUAGE: ${{ inputs.language }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/status-finalize.cjs`)({ github, context, core });
 
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: prNumber,
-              body,
-            });
-            core.info(hasPat
-              ? `Triggered CodeRabbit on PR #${prNumber} with: ${command}`
-              : `Posted manual CodeRabbit trigger reminder on PR #${prNumber} (no CODERABBIT_TRIGGER_TOKEN configured).`);
+      - name: Finalize approve/resolve command reaction
+        id: command_reaction_finalize
+        if: >-
+          always() &&
+          (steps.cmd.outputs.mode == 'approve' || steps.cmd.outputs.mode == 'resolve')
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          TRIGGER_COMMENT_ID: ${{ steps.cmd.outputs.trigger_comment_id }}
+          REACTION_ID: ${{ steps.command_ack.outputs.reaction_id }}
+          RESOLVE_OUTCOME: ${{ steps.resolve_outdated.outcome }}
+          APPROVE_OUTCOME: ${{ steps.approve.outcome }}
+          JOB_STATUS: ${{ job.status }}
+          MODE: ${{ steps.cmd.outputs.mode }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/command-reaction-finalize.cjs`)({ github, context, core });

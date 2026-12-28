@@ -1,0 +1,85 @@
+name: Re-check Resolved OCR Findings
+
+# pull_request_review_thread is webhook-only (invalid as an Actions event), so resolved
+# findings are re-checked on a schedule instead. Runs centrally from this repo: callers
+# need nothing new, only the App install scope over the repositories to poll.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: reopen-resolved-poll
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    name: Poll resolved OCR findings
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Checkout workflow scripts
+        # No ref: scheduled runs use the default branch, but workflow_dispatch uses the selected
+        # ref; dispatch from main only — these scripts run with production App credentials.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Restore verified-resolved cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ocr-reopen-poll-state.json
+          key: ocr-reopen-poll-state-${{ github.run_id }}
+          restore-keys: |
+            ocr-reopen-poll-state-
+
+      - name: Resolve OpenCode credentials
+        id: creds
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          INPUT_LLM_URL: https://opencode.ai/inference/go/openai/v1
+          SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+          SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          REPO_ID: ${{ github.repository_id }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/resolve-credentials.cjs`)({ github, context, core });
+
+      - name: Poll resolved OCR findings
+        id: poll
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REOPEN_POLL_STATE: .ocr-reopen-poll-state.json
+          LLM_URL: https://opencode.ai/inference/go/openai/v1
+          LLM_MODEL: deepseek-v4.1-flash
+          LLM_PROTOCOL: openai
+          LLM_TIMEOUT: '300'
+          LLM_EXTRA_BODY: '{"thinking": {"type": "disabled"}}'
+          LLM_EXTRA_HEADERS: ${{ steps.creds.outputs.extra_headers }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/reopen-resolved.cjs`)({ github, context, core });
+
+      - name: Save verified-resolved cache
+        if: steps.poll.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ocr-reopen-poll-state.json
+          key: ocr-reopen-poll-state-${{ github.run_id }}

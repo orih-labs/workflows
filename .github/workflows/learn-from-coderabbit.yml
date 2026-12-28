@@ -38,6 +38,11 @@ on:
         required: false
         type: string
         default: "chore/learn-coderabbit-"
+      scripts_ref:
+        description: "Optional full 40-character commit SHA of orih-labs/workflows providing .github/scripts. Empty uses the commit of this workflow (job.workflow_sha). Branch and tag names are rejected."
+        required: false
+        type: string
+        default: ""
     secrets:
       APP_ID:
         description: "GitHub App ID used to open global learning PRs under the bot identity"
@@ -72,299 +77,70 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ (inputs.target_repo != '' && inputs.target_repo != github.event.repository.name) && format('{0},{1}', github.event.repository.name, inputs.target_repo) || github.event.repository.name }}
 
-      - name: Resolve OpenCode credentials
-        shell: bash
+      - name: Resolve workflow scripts commit
+        id: scripts
         env:
-          SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
-          SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          INPUT_SCRIPTS_REF: ${{ inputs.scripts_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: |
-          set -euo pipefail
-
-          OPENCODE_TOKEN="$SECRET_OPENCODE_API_KEY"
-          if [ -z "$OPENCODE_TOKEN" ] && [ -n "$SECRET_OPENCODE_CLIENT_ID" ]; then
-            oidc=$(curl -sSf --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://opencode.ai/console" | jq -r .value)
-            OPENCODE_TOKEN=$(curl -sSf https://opencode.ai/console/auth/oauth/token \
-              -d grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
-              -d subject_token_type=urn:ietf:params:oauth:token-type:jwt \
-              -d client_id="$SECRET_OPENCODE_CLIENT_ID" \
-              -d subject_token="$oidc" | jq -r .access_token)
-            if [ -z "$OPENCODE_TOKEN" ] || [ "$OPENCODE_TOKEN" = "null" ]; then
-              echo "::error::Failed to exchange OIDC token for OpenCode access token"
-              exit 1
-            fi
-          fi
-          if [ -z "$OPENCODE_TOKEN" ]; then
-            echo "::error::Neither OPENCODE_API_KEY nor OPENCODE_CLIENT_ID is set"
+          ref="${INPUT_SCRIPTS_REF:-$WORKFLOW_SHA}"
+          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::scripts_ref must be a full 40-character commit SHA (got '${ref}')"
             exit 1
           fi
-          echo "::add-mask::$OPENCODE_TOKEN"
-          printf 'OPENCODE_AUTH_TOKEN=%s\n' "$OPENCODE_TOKEN" >> "$GITHUB_ENV"
+          echo "sha=${ref}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository || 'orih-labs/workflows' }}
+          ref: ${{ steps.scripts.outputs.sha }}
+          path: .ocr-workflows
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Stage workflow scripts
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const src = path.resolve('.ocr-workflows/.github/scripts');
+            const dest = path.join(process.env.RUNNER_TEMP, 'ocr-scripts');
+            if (!fs.existsSync(src)) throw new Error(`Workflow scripts not found at ${src}`);
+            fs.rmSync(dest, { recursive: true, force: true });
+            fs.cpSync(src, dest, { recursive: true });
+            fs.rmSync(path.resolve('.ocr-workflows'), { recursive: true, force: true });
+            core.info(`Staged OpenCodeReview scripts in ${dest}`);
+
+      - name: Resolve OpenCode credentials
+        id: creds
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          INPUT_LLM_URL: ${{ inputs.llm_url }}
+          SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+          SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          REPO_ID: ${{ github.repository_id }}
+          PR_NUMBER: learn_${{ github.event.pull_request.number }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/resolve-credentials.cjs`)({ github, context, core });
 
       - name: Distill CodeRabbit feedback into global rules PR
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           LLM_URL: ${{ inputs.llm_url }}
           LLM_MODEL: ${{ inputs.llm_model }}
-          LLM_TIMEOUT_MS: ${{ inputs.llm_timeout }}
+          LLM_TIMEOUT: ${{ inputs.llm_timeout }}
+          LLM_EXTRA_HEADERS: ${{ steps.creds.outputs.extra_headers }}
           TARGET_REPO: ${{ inputs.target_repo }}
           LEARNINGS_PATH: ${{ inputs.learnings_path }}
           OCR_RULES_PATH: ${{ inputs.ocr_rules_path }}
           PR_BRANCH_PREFIX: ${{ inputs.pr_branch_prefix }}
           REPO_ID: ${{ github.repository_id }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
-            const { owner, repo: sourceRepo } = context.repo;
-            const targetRepo = process.env.TARGET_REPO || sourceRepo;
-            const pr = context.payload.pull_request;
-            const review = context.payload.review;
-            if (!pr || !review) {
-              core.info('Event does not contain pull_request and review payloads; skipping.');
-              return;
-            }
-
-            const branchPrefix = process.env.PR_BRANCH_PREFIX;
-            if (pr.head.ref.startsWith(branchPrefix)) {
-              core.info(`Skipping self-generated learning PR branch: ${pr.head.ref}`);
-              return;
-            }
-
-            // Read inline comments belonging to this CodeRabbit review in the source repository
-            const reviewComments = await github.paginate(
-              github.rest.pulls.listReviewCommentsForReview,
-              { owner, repo: sourceRepo, pull_number: pr.number, review_id: review.id, per_page: 100 }
-            );
-
-            const feedbackItems = [];
-            if (review.body && review.body.trim()) {
-              feedbackItems.push({ path: '(review summary)', line: null, body: review.body.trim().slice(0, 6000) });
-            }
-            for (const c of reviewComments) {
-              if (!c.body || !c.body.trim()) continue;
-              feedbackItems.push({
-                path: c.path,
-                line: c.line || c.original_line || null,
-                body: c.body.trim().slice(0, 2000),
-              });
-            }
-
-            if (feedbackItems.length === 0) {
-              core.info('No actionable feedback found in CodeRabbit review; skipping.');
-              return;
-            }
-
-            // Read existing global rules from target_repo (e.g., orih-labs/workflows)
-            const { data: targetInfo } = await github.rest.repos.get({ owner, repo: targetRepo });
-            const targetDefaultBranch = targetInfo.default_branch;
-
-            async function getRepoFile(repoName, filePath, ref) {
-              try {
-                const { data } = await github.rest.repos.getContent({ owner, repo: repoName, path: filePath, ref });
-                if (Array.isArray(data) || !data.content) return { exists: false, sha: null, text: '' };
-                return {
-                  exists: true,
-                  sha: data.sha,
-                  text: Buffer.from(data.content, 'base64').toString('utf8'),
-                };
-              } catch (err) {
-                if (err.status === 404) return { exists: false, sha: null, text: '' };
-                throw err;
-              }
-            }
-
-            const learningsPath = process.env.LEARNINGS_PATH;
-            const ocrRulesPath = process.env.OCR_RULES_PATH;
-            const learningsFile = await getRepoFile(targetRepo, learningsPath, targetDefaultBranch);
-            const ocrRulesFile = await getRepoFile(targetRepo, ocrRulesPath, targetDefaultBranch);
-
-            const systemPrompt = [
-              'You are a senior staff engineer maintaining organization-wide code review rules across all repositories.',
-              'Given CodeRabbit review feedback from one repository and the existing global rules files, extract ONLY new, reusable, generalizable engineering rules that apply across future PRs.',
-              'Generalize overly project-specific paths into broad patterns (such as **/*.ts, **/*.go, **/*) when the underlying principle is reusable.',
-              'Discard one-off PR nitpicks, praise, summaries, duplicates already covered, and formatting-only comments handled by linters/formatters.',
-              'Write every rule in concise, imperative English.',
-              'Return strict JSON with this exact shape and no markdown fences:',
-              '{"rules":[{"path":"glob pattern like **/*.ts or **/*","category":"security|correctness|testing|performance|architecture","rule":"Concise reusable rule text"}]}',
-              'If nothing new and reusable should be added, return {"rules":[]}.',
-            ].join('\n');
-
-            const userPrompt = JSON.stringify({
-              source_repository: `${owner}/${sourceRepo}`,
-              pull_request: { number: pr.number, title: pr.title },
-              existing_global_learnings_md: learningsFile.text.slice(0, 12000),
-              existing_global_ocr_rules_json: ocrRulesFile.text.slice(0, 12000),
-              coderabbit_feedback: feedbackItems.slice(0, 40),
-            });
-
-            const llmUrl = process.env.LLM_URL.replace(/\/+$/, '');
-            const headers = {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${process.env.OPENCODE_AUTH_TOKEN}`,
-            };
-            if (llmUrl.includes('opencode.ai/inference/go/') || llmUrl.includes('opencode.ai/zen/go/')) {
-              headers['x-opencode-session'] = `ses_${process.env.REPO_ID}_learn_${pr.number}`;
-            }
-
-            const timeoutMs = Number(process.env.LLM_TIMEOUT_MS || '180') * 1000;
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-            let rawContent = '';
-            try {
-              const resp = await fetch(`${llmUrl}/chat/completions`, {
-                method: 'POST',
-                headers,
-                signal: controller.signal,
-                body: JSON.stringify({
-                  model: process.env.LLM_MODEL,
-                  temperature: 0.1,
-                  thinking: { type: 'disabled' },
-                  messages: [
-                    { role: 'system', content: systemPrompt },
-                    { role: 'user', content: userPrompt },
-                  ],
-                }),
-              });
-              if (!resp.ok) {
-                const errText = await resp.text();
-                throw new Error(`LLM request failed (${resp.status}): ${errText.slice(0, 500)}`);
-              }
-              const data = await resp.json();
-              rawContent = data.choices?.[0]?.message?.content || '';
-            } finally {
-              clearTimeout(timer);
-            }
-
-            const cleaned = rawContent
-              .replace(/^```(?:json)?\s*/i, '')
-              .replace(/\s*```$/i, '')
-              .trim();
-
-            let parsed;
-            try {
-              parsed = JSON.parse(cleaned);
-            } catch (err) {
-              core.warning(`Could not parse LLM response as JSON: ${cleaned.slice(0, 400)}`);
-              return;
-            }
-
-            const rules = Array.isArray(parsed.rules)
-              ? parsed.rules
-                  .filter((r) => r && typeof r.rule === 'string' && r.rule.trim().length > 0)
-                  .map((r) => ({
-                    path: typeof r.path === 'string' && r.path.trim() ? r.path.trim() : '**/*',
-                    category: typeof r.category === 'string' && r.category.trim() ? r.category.trim() : 'correctness',
-                    rule: r.rule.trim(),
-                  }))
-              : [];
-
-            if (rules.length === 0) {
-              core.info('No new reusable global rules extracted from CodeRabbit review.');
-              return;
-            }
-
-            // Build updated rules/global-learnings.md
-            const header = [
-              '# Global Review Learnings',
-              '',
-              `Reusable engineering rules distilled from CodeRabbit reviews across \`${owner}\` repositories.`,
-              `Kept in sync with \`${ocrRulesPath}\`, which is merged automatically during every \`open-code-review.yml\` run.`,
-              '',
-            ].join('\n');
-
-            let updatedLearnings = learningsFile.exists ? learningsFile.text.trimEnd() + '\n' : header;
-            const dateStr = new Date().toISOString().slice(0, 10);
-            updatedLearnings += `\n## Learned from ${owner}/${sourceRepo}#${pr.number} (${dateStr})\n\n`;
-            for (const r of rules) {
-              updatedLearnings += `- **[${r.category}]** (\`${r.path}\`) ${r.rule}\n`;
-            }
-
-            // Build updated rules/global-rule.json
-            let ocrConfig = { rules: [] };
-            if (ocrRulesFile.exists && ocrRulesFile.text.trim()) {
-              try {
-                const existing = JSON.parse(ocrRulesFile.text);
-                if (existing && Array.isArray(existing.rules)) {
-                  ocrConfig = existing;
-                }
-              } catch (err) {
-                throw new Error(`Existing ${targetRepo}/${ocrRulesPath} is not valid JSON: ${err.message}`);
-              }
-            }
-            for (const r of rules) {
-              ocrConfig.rules.push({
-                path: r.path,
-                rule: r.rule,
-                merge_system_rule: true,
-              });
-            }
-            const updatedOcrJson = JSON.stringify(ocrConfig, null, 2) + '\n';
-
-            // Create branch and PR in target_repo (e.g., orih-labs/workflows)
-            const { data: baseRef } = await github.rest.git.getRef({
-              owner,
-              repo: targetRepo,
-              ref: `heads/${targetDefaultBranch}`,
-            });
-            const safeRepo = sourceRepo.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
-            const branchName = `${branchPrefix}${safeRepo}-pr-${pr.number}-${context.runId}`;
-            await github.rest.git.createRef({
-              owner,
-              repo: targetRepo,
-              ref: `refs/heads/${branchName}`,
-              sha: baseRef.object.sha,
-            });
-
-            const commitMsg = `chore(review): learn global rules from ${sourceRepo} pr #${pr.number}`;
-            await github.rest.repos.createOrUpdateFileContents({
-              owner,
-              repo: targetRepo,
-              path: learningsPath,
-              message: commitMsg,
-              content: Buffer.from(updatedLearnings, 'utf8').toString('base64'),
-              branch: branchName,
-              ...(learningsFile.sha ? { sha: learningsFile.sha } : {}),
-            });
-
-            await github.rest.repos.createOrUpdateFileContents({
-              owner,
-              repo: targetRepo,
-              path: ocrRulesPath,
-              message: commitMsg,
-              content: Buffer.from(updatedOcrJson, 'utf8').toString('base64'),
-              branch: branchName,
-              ...(ocrRulesFile.sha ? { sha: ocrRulesFile.sha } : {}),
-            });
-
-            const ruleSummary = rules.map((r) => `- **[${r.category}]** (\`${r.path}\`) ${r.rule}`).join('\n');
-            const { data: learnPr } = await github.rest.pulls.create({
-              owner,
-              repo: targetRepo,
-              title: commitMsg,
-              head: branchName,
-              base: targetDefaultBranch,
-              body: [
-                '## Summary',
-                '',
-                `Automatically distilled **${rules.length}** new reusable global review rule(s) from CodeRabbit feedback on ${owner}/${sourceRepo}#${pr.number}.`,
-                '',
-                '## Learned rules',
-                '',
-                ruleSummary,
-                '',
-                '## Files updated',
-                '',
-                `- \`${learningsPath}\` (human-readable global log)`,
-                `- \`${ocrRulesPath}\` (automatically merged by \`open-code-review.yml\` across org repos)`,
-              ].join('\n'),
-            });
-
-            // Comment back on the original PR with the link to the global learning PR
-            await github.rest.issues.createComment({
-              owner,
-              repo: sourceRepo,
-              issue_number: pr.number,
-              body: `Learned **${rules.length}** new global review rule(s) from CodeRabbit feedback. Review and merge in \`${owner}/${targetRepo}\`: ${learnPr.html_url}`,
-            });
-            core.info(`Opened global learning PR: ${learnPr.html_url}`);
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/learn-from-coderabbit.cjs`)({ github, context, core });

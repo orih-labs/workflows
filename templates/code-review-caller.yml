@@ -5,6 +5,8 @@ on:
     types: [opened, reopened, ready_for_review, synchronize]
   issue_comment:
     types: [created]
+  pull_request_review_comment:
+    types: [created]
   pull_request_review:
     types: [submitted]
 
@@ -17,5 +19,7 @@ jobs:
       issues: write
       pull-requests: write
       id-token: write
+    # Scripts come from the same commit as this uses: line; pin a full commit SHA
+    # instead of @main once you have a tested revision.
     uses: orih-labs/workflows/.github/workflows/code-review.yml@main
     secrets: inherit
