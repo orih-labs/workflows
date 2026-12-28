@@ -10,3 +10,8 @@ Kept in sync with [`rules/global-rule.json`](global-rule.json), which is merged 
 ## Learned from orih-labs/planning-poker#168 (2026-12-27)
 
 - **[correctness]** (`**/*.ts`) When an operation resets round or session state, also reset any associated countdown timer so the new round does not inherit the previous round's expiry.
+
+## Learned from orih-labs/imobi-manager#136 (2026-12-27)
+
+- **[security]** (`**/*.conf`) When writing nginx location regexes for proxied API routes, ensure the patterns match every route alias or prefix exposed by the backend so no alias bypasses the intended access or upload restrictions.
+- **[correctness]** (`**/*.md`) When changing password, token, or credential validation rules, update setup instructions and example environment files to use generation commands that satisfy the new policy.
