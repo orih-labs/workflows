@@ -42,14 +42,19 @@ async function collectFeedback(github, { owner, sourceRepo, pr, review }) {
 
 function buildPrompts({ owner, sourceRepo, pr, learningsFile, ocrRulesFile, feedbackItems }) {
   const systemPrompt = [
-    'You are a senior staff engineer maintaining organization-wide code review rules across all repositories.',
-    'Given CodeRabbit review feedback from one repository and the existing global rules files, extract ONLY new, reusable, generalizable engineering rules that apply across future PRs.',
-    'Generalize overly project-specific paths into broad patterns (such as **/*.ts, **/*.go, **/*) when the underlying principle is reusable.',
-    'Discard one-off PR nitpicks, praise, summaries, duplicates already covered, and formatting-only comments handled by linters/formatters.',
-    'Write every rule in concise, imperative English.',
+    'You are a senior staff engineer maintaining a small, high-signal set of organization-wide code review rules across all repositories.',
+    'Given CodeRabbit review feedback from one repository and the existing global rules files, extract ONLY genuinely cross-repository, recurring engineering rules or reviewer false-positive suppressions that apply across multiple different repositories.',
+    'When in doubt, return {"rules":[]} — zero new rules is strongly preferred over noisy, obvious, or narrow rules.',
+    'REJECT and discard:',
+    '- Rules tied to one repository, domain, feature, or bug fix (for example: game/round/timer logic, tab-restore/sessionStorage semantics, specific UI state machines, or specific test fixture mistakes).',
+    '- Generic or obvious best practices that a competent reviewer already checks (such as "include the token in tests that test token handling" or "trim strings before comparing").',
+    '- One-off PR nitpicks, praise, summaries, and formatting-only comments handled by linters/formatters.',
+    '- Anything already semantically covered by existing_global_ocr_rules_json or existing_global_learnings_md, even if phrased differently.',
+    'Generalize overly project-specific paths into broad patterns (such as **/*.ts, **/*.go, .github/workflows/*.yml) only when the rule itself is truly reusable org-wide.',
+    'Return at most 2 rules, written in concise, imperative English.',
     'Return strict JSON with this exact shape and no markdown fences:',
-    '{"rules":[{"path":"glob pattern like **/*.ts or **/*","category":"security|correctness|testing|performance|architecture","rule":"Concise reusable rule text"}]}',
-    'If nothing new and reusable should be added, return {"rules":[]}.',
+    '{"rules":[{"path":"glob pattern like **/*.ts or .github/workflows/*.yml","category":"security|correctness|testing|performance|architecture","rule":"Concise reusable rule text"}]}',
+    'If nothing new and truly org-wide should be added, return {"rules":[]}.',
   ].join('\n');
   const userPrompt = JSON.stringify({
     source_repository: `${owner}/${sourceRepo}`,
@@ -102,13 +107,42 @@ function ruleKey(path, rule) {
   return `${String(path || '').trim().toLowerCase()}|${String(rule || '').trim().toLowerCase()}`;
 }
 
+function ruleTokens(rule) {
+  return new Set(
+    String(rule || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3)
+  );
+}
+
+function isNearDuplicate(candidate, existingRule) {
+  const samePath =
+    String(candidate.path || '').trim().toLowerCase() ===
+    String(existingRule.path || '').trim().toLowerCase();
+  if (!samePath) return false;
+  const a = ruleTokens(candidate.rule);
+  const b = ruleTokens(existingRule.rule);
+  if (a.size === 0 || b.size === 0) return false;
+  let overlap = 0;
+  for (const w of a) {
+    if (b.has(w)) overlap += 1;
+  }
+  const union = a.size + b.size - overlap;
+  return union > 0 && overlap / union >= 0.6;
+}
+
 function newRules(candidates, ocrConfig) {
   const existing = new Set(ocrConfig.rules.map((r) => ruleKey(r.path, r.rule)));
+  const seen = [...ocrConfig.rules];
   const fresh = [];
   for (const candidate of candidates) {
     const key = ruleKey(candidate.path, candidate.rule);
     if (existing.has(key)) continue;
+    if (seen.some((prev) => isNearDuplicate(candidate, prev))) continue;
     existing.add(key);
+    seen.push(candidate);
     fresh.push(candidate);
   }
   return fresh;
