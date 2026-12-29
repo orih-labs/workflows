@@ -19,6 +19,16 @@
       "path": "**/*.md",
       "rule": "When changing password, token, or credential validation rules, update setup instructions and example environment files to use generation commands that satisfy the new policy.",
       "merge_system_rule": true
+    },
+    {
+      "path": "**/*.ts",
+      "rule": "When clearing tab-scoped state after a failed restoration or cleanup, remove only the current tab's entries and preserve newer same-key records written by other tabs.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.test.ts",
+      "rule": "When testing a token or credential comparison, include the credential in every request under test so the test exercises the intended comparison rather than a credential-less path.",
+      "merge_system_rule": true
     }
   ]
 }
