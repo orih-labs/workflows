@@ -20,3 +20,9 @@ Kept in sync with [`rules/global-rule.json`](global-rule.json), which is merged 
 
 - **[correctness]** (`**/*.ts`) When clearing tab-scoped state after a failed restoration or cleanup, remove only the current tab's entries and preserve newer same-key records written by other tabs.
 - **[testing]** (`**/*.test.ts`) When testing a token or credential comparison, include the credential in every request under test so the test exercises the intended comparison rather than a credential-less path.
+
+## Learned from orih-labs/planning-poker#177 (2026-12-29)
+
+- **[correctness]** (`**/*.ts`) When validating persisted identifiers that the server normalizes (for example by trimming), normalize them the same way before comparison and return the normalized value so client-side checks match server responses.
+- **[testing]** (`**/*.test.ts`) Ensure test fixtures and request payloads actually include the credential or token named in the test's intent so the test exercises the intended path rather than a credential-less branch.
+- **[correctness]** (`**/*.ts`) When the server confirms a shared resource is permanently gone, clear all shared records for that resource regardless of whether the current tab holds a session token, while preserving newer-token protection for stale restore refusals.
