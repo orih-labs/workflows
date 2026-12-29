@@ -17,7 +17,7 @@
     },
     {
       "path": "**/*",
-      "rule": "When a repository maintains documentation that owns a behavior (such as a docs/ site or a wiki), check the page that owns that behavior before reporting it as a bug; documented behavior is not a finding. When the documentation contradicts the code, report the documentation defect and cite the page by path.",
+      "rule": "Check the documentation that owns a behavior before reporting it as a regression; documented behavior is context, not automatic proof of a bug, and it does not exempt the behavior from correctness or security review. When documentation and code disagree, report the mismatch citing the page by path and judge from evidence which side regressed instead of presuming it.",
       "merge_system_rule": true
     },
     {

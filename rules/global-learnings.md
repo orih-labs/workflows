@@ -16,6 +16,6 @@ Kept in sync with [`rules/global-rule.json`](global-rule.json), which is merged 
 
 Distilled by hand from the verified OpenCodeReview false positive on `apps/server/src/joinAdmission.ts` (a finding assuming a multi-worker topology the repository does not support); the repository-specific topology rule stayed in `planning-poker`'s own rules file.
 
-- **[process]** (`**/*`) When a repository maintains documentation that owns a behavior (such as a docs/ site or a wiki), check the page that owns that behavior before reporting it as a bug; documented behavior is not a finding, and a page that contradicts the code is a documentation defect cited by path.
+- **[process]** (`**/*`) Check the documentation that owns a behavior before reporting it as a regression; documented behavior is context, not automatic proof of a bug, and it does not exempt the behavior from correctness or security review. When documentation and code disagree, report the mismatch citing the page by path and judge from evidence which side regressed instead of presuming it. Softened after review on orih-labs/workflows#21; the strict, docs-authoritative form stays in `planning-poker`, whose update-wiki policy makes the pages the source of truth.
 - **[process]** (`**/*`) Anchor every finding to an exact line of the current code plus a concrete, reachable failure scenario; speculative chains must state their assumptions and lower their severity.
 - **[process]** (`**/*`) Missing test coverage is a suggestion for the review summary, not an inline correctness finding.
