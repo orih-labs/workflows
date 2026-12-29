@@ -17,11 +17,17 @@ const {
   skipReason,
 } = require('../learn-from-ocr.cjs');
 
+const FINDING_PATH = 'apps/server/src/example.ts';
+const ANCHORED_COMMIT = 'abc1234def567890';
+const EXAMPLE_CODE = 'const example = 1;\n';
+const DEFAULT_RULES_PATH = '.opencodereview/rule.json';
+const DEFAULT_BRANCH_PREFIX = 'chore/learn-ocr-';
+
 const OCR_ROOT = {
   databaseId: 11,
   body: '![bug · medium](b) <!-- ocr-1-2-ab12cd34 --> problem',
-  path: 'apps/server/src/example.ts',
-  original_commit_id: 'abc1234def567890',
+  path: FINDING_PATH,
+  original_commit_id: ANCHORED_COMMIT,
 };
 
 function thread(overrides = {}) {
@@ -87,9 +93,9 @@ test('readSettings validates the PR number and applies defaults', async () => {
     const settings = readSettings({ PR_NUMBER: '42' });
     assert.deepEqual(settings, {
       prNumber: 42,
-      rulesPath: '.opencodereview/rule.json',
+      rulesPath: DEFAULT_RULES_PATH,
       learningsPath: '',
-      branchPrefix: 'chore/learn-ocr-',
+      branchPrefix: DEFAULT_BRANCH_PREFIX,
     });
     const custom = readSettings({ PR_NUMBER: '7', RULES_PATH: 'a.json', LEARNINGS_PATH: 'b.md', PR_BRANCH_PREFIX: 'p-' });
     assert.equal(custom.rulesPath, 'a.json');
@@ -111,7 +117,7 @@ test('buildFindingItem strips html comments from the finding body', () => {
   assert.equal(item.index, 1);
   assert.equal(item.hash, 'ab12cd34');
   assert.equal(item.commentId, 11);
-  assert.equal(item.path, 'apps/server/src/example.ts');
+  assert.equal(item.path, FINDING_PATH);
   assert.equal(item.originalCommitId, 'abc1234def567890');
   assert.ok(!item.body.includes('<!--'));
   assert.ok(item.body.includes('problem'));
@@ -166,9 +172,9 @@ test('buildTriageReply carries the learned marker', () => {
 
 test('skipReason only skips self-generated learning branches', () => {
   const pr = { head: { ref: 'feat/something' } };
-  assert.equal(skipReason(pr, 'chore/learn-ocr-'), '');
-  assert.match(skipReason({ head: { ref: 'chore/learn-ocr-planning-poker-pr-9-1' }, }, 'chore/learn-ocr-'), /Skipping self-generated/);
-  assert.match(skipReason(null, 'chore/learn-ocr-'), /does not contain a pull request/);
+  assert.equal(skipReason(pr, DEFAULT_BRANCH_PREFIX), '');
+  assert.match(skipReason({ head: { ref: 'chore/learn-ocr-planning-poker-pr-9-1' }, }, DEFAULT_BRANCH_PREFIX), /Skipping self-generated/);
+  assert.match(skipReason(null, DEFAULT_BRANCH_PREFIX), /does not contain a pull request/);
 });
 
 test('run triages resolved threads and opens a rules PR', async () => {
@@ -205,7 +211,7 @@ test('run triages resolved threads and opens a rules PR', async () => {
       repos: {
         getContent: async ({ path }) => {
           calls.files.push(path);
-          if (path === '.opencodereview/rule.json') {
+          if (path === DEFAULT_RULES_PATH) {
             return {
               data: {
                 sha: 'r1',
@@ -213,11 +219,11 @@ test('run triages resolved threads and opens a rules PR', async () => {
               },
             };
           }
-          if (path === 'apps/server/src/example.ts') {
+          if (path === FINDING_PATH) {
             return {
               data: {
                 sha: 'f1',
-                content: Buffer.from('const example = 1;\n', 'utf8').toString('base64'),
+                content: Buffer.from(EXAMPLE_CODE, 'utf8').toString('base64'),
               },
             };
           }
@@ -258,9 +264,9 @@ test('run triages resolved threads and opens a rules PR', async () => {
     await withEnv(
       {
         PR_NUMBER: '177',
-        RULES_PATH: '.opencodereview/rule.json',
+        RULES_PATH: DEFAULT_RULES_PATH,
         LEARNINGS_PATH: '.agents/rules/review-learnings.md',
-        PR_BRANCH_PREFIX: 'chore/learn-ocr-',
+        PR_BRANCH_PREFIX: DEFAULT_BRANCH_PREFIX,
         LLM_URL: 'http://llm.test/v1',
         OPENCODE_AUTH_TOKEN: 't',
         LLM_MODEL: 'm',
@@ -280,10 +286,10 @@ test('run triages resolved threads and opens a rules PR', async () => {
   assert.equal(userPayload.findings.length, 1);
   // The finding is verified against the code at the anchored commit as well as
   // the current head.
-  assert.equal(userPayload.code[0].path, 'apps/server/src/example.ts');
+  assert.equal(userPayload.code[0].path, FINDING_PATH);
   assert.equal(userPayload.code[0].anchored_commit, 'abc1234');
-  assert.ok(userPayload.code[0].content.includes('const example = 1;'));
-  assert.ok(userPayload.code[0].anchored_content.includes('const example = 1;'));
+  assert.ok(userPayload.code[0].content.includes(EXAMPLE_CODE.trim()));
+  assert.ok(userPayload.code[0].anchored_content.includes(EXAMPLE_CODE.trim()));
 
   assert.equal(calls.replies.length, 1);
   assert.match(calls.replies[0].body, /^<!-- ocr-learned:\d+-1 -->/);
