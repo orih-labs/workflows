@@ -27,12 +27,12 @@ on:
         description: "Route findings at-or-below this severity (critical, high, medium, low) from inline comments to the sticky summary. Empty keeps every finding inline."
         required: false
         type: string
-        default: "medium"
+        default: "low"
       route_categories:
-        description: "Optional categories routed to the sticky summary. Empty keeps every finding inline."
+        description: "Optional comma-separated categories routed to the sticky summary. Empty keeps every finding inline."
         required: false
         type: string
-        default: ""
+        default: "style,documentation"
       scripts_ref:
         description: "Optional full 40-character commit SHA of orih-labs/workflows providing .github/scripts. Empty uses the commit of this workflow (job.workflow_sha), which matches the caller's pinned uses: ref. Branch and tag names are rejected."
         required: false
