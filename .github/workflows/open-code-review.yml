@@ -253,7 +253,7 @@ jobs:
       - name: Run OpenCodeReview
         id: ocr
         if: steps.cmd.outputs.mode == 'review' || steps.cmd.outputs.mode == 'full-review'
-        uses: alibaba/open-code-review@594043f26c1066f29430c7cd3e9062fd016a70f3 # main
+        uses: alibaba/open-code-review@16ca10430d0ea2a283326e67af4ff7ee0ba1c718 # main
         with:
           llm_url: ${{ inputs.llm_url }}
           llm_auth_token: ${{ env.OPENCODE_AUTH_TOKEN }}
