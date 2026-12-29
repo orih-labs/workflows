@@ -369,7 +369,16 @@ async function postTriageReplies({ github, owner, repo, prNumber, findings, verd
   return replied;
 }
 
-async function openRulesPr({ github, core, owner, repo, baseBranch, branchName, rulesPath, rulesFile, updatedRulesJson, learningsPath, learningsFile, updatedLearnings, commitMsg, body }) {
+/**
+ * Creates the learning branch, writes the updated files onto it and opens the
+ * rules PR.
+ *
+ * `plan` carries the branch coordinates ({@link code} owner, repo, baseBranch,
+ * branchName, commitMsg); `files` lists the file writes as
+ * `{ path, content, existingSha }`, with `existingSha` omitted for new files.
+ */
+async function openRulesPr({ github, core, plan, files, body }) {
+  const { owner, repo, baseBranch, branchName, commitMsg } = plan;
   const { data: baseRef } = await github.rest.git.getRef({
     owner,
     repo,
@@ -381,24 +390,15 @@ async function openRulesPr({ github, core, owner, repo, baseBranch, branchName, 
     ref: `refs/heads/${branchName}`,
     sha: baseRef.object.sha,
   });
-  await github.rest.repos.createOrUpdateFileContents({
-    owner,
-    repo,
-    path: rulesPath,
-    message: commitMsg,
-    content: Buffer.from(updatedRulesJson, 'utf8').toString('base64'),
-    branch: branchName,
-    ...(rulesFile.sha ? { sha: rulesFile.sha } : {}),
-  });
-  if (learningsPath && learningsFile) {
+  for (const file of files) {
     await github.rest.repos.createOrUpdateFileContents({
       owner,
       repo,
-      path: learningsPath,
+      path: file.path,
       message: commitMsg,
-      content: Buffer.from(updatedLearnings, 'utf8').toString('base64'),
+      content: Buffer.from(file.content, 'utf8').toString('base64'),
       branch: branchName,
-      ...(learningsFile.exists ? { sha: learningsFile.sha } : {}),
+      ...(file.existingSha ? { sha: file.existingSha } : {}),
     });
   }
   const { data: rulesPr } = await github.rest.pulls.create({
@@ -414,7 +414,8 @@ async function openRulesPr({ github, core, owner, repo, baseBranch, branchName, 
 }
 
 /** Materializes the updated files and opens the rules PR on the repository. */
-async function openLearnedRules({ github, context, core, owner, repo, pr, settings, rulesFile, learningsFile, ocrConfig, rules, verdictLines }) {
+async function openLearnedRules({ github, context, core, plan }) {
+  const { owner, repo, pr, settings, rulesFile, learningsFile, ocrConfig, rules, verdictLines } = plan;
   const indent = detectIndent(rulesFile.text);
   for (const r of rules) {
     ocrConfig.rules.push({ path: r.path, rule: r.rule, merge_system_rule: true });
@@ -425,20 +426,31 @@ async function openLearnedRules({ github, context, core, owner, repo, pr, settin
     : '';
   const commitMsg = `chore(review): learn rules from OCR threads on pr #${pr.number}`;
   const safeRepo = repo.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+  const files = [
+    {
+      path: settings.rulesPath,
+      content: updatedRulesJson,
+      existingSha: rulesFile.sha,
+    },
+  ];
+  if (settings.learningsPath && learningsFile) {
+    files.push({
+      path: settings.learningsPath,
+      content: updatedLearnings,
+      existingSha: learningsFile.exists ? learningsFile.sha : null,
+    });
+  }
   return openRulesPr({
     github,
     core,
-    owner,
-    repo,
-    baseBranch: pr.base.ref,
-    branchName: `${settings.branchPrefix}${safeRepo}-pr-${pr.number}-${context.runId}`,
-    rulesPath: settings.rulesPath,
-    rulesFile,
-    updatedRulesJson,
-    learningsPath: settings.learningsPath,
-    learningsFile,
-    updatedLearnings,
-    commitMsg,
+    plan: {
+      owner,
+      repo,
+      baseBranch: pr.base.ref,
+      branchName: `${settings.branchPrefix}${safeRepo}-pr-${pr.number}-${context.runId}`,
+      commitMsg,
+    },
+    files,
     body: buildPrBody({ owner, sourceRepo: repo, pr, rulesPath: settings.rulesPath, rules, verdictLines }),
   });
 }
@@ -525,15 +537,17 @@ module.exports = async ({ github, context, core }) => {
     github,
     context,
     core,
-    owner,
-    repo: sourceRepo,
-    pr,
-    settings,
-    rulesFile,
-    learningsFile,
-    ocrConfig,
-    rules,
-    verdictLines,
+    plan: {
+      owner,
+      repo: sourceRepo,
+      pr,
+      settings,
+      rulesFile,
+      learningsFile,
+      ocrConfig,
+      rules,
+      verdictLines,
+    },
   });
 
   // Only now that the rules PR exists may the threads be marked learned.
