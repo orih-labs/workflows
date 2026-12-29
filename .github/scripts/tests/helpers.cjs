@@ -18,3 +18,20 @@ async function withEnv(vars, fn) {
 }
 
 module.exports = { withEnv };
+
+/**
+ * Swaps the global fetch for a stub and hands back the restore function.
+ *
+ * Kept synchronous and separate from the tests: assigning a global property
+ * after an `await` in the same function is what the race-condition gate
+ * (require-atomic-updates) flags, so the tests never do that themselves.
+ */
+function withFetchStub(stub) {
+  const prev = globalThis.fetch;
+  globalThis.fetch = stub;
+  return () => {
+    globalThis.fetch = prev;
+  };
+}
+
+module.exports.withFetchStub = withFetchStub;

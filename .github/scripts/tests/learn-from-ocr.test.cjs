@@ -3,7 +3,7 @@
 // LLM endpoint.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { withEnv } = require('./helpers.cjs');
+const { withEnv, withFetchStub } = require('./helpers.cjs');
 const {
   selectResolvedOcrThreads,
   isEligibleOcrThread,
@@ -251,14 +251,13 @@ test('run triages resolved threads and opens a rules PR', async () => {
   };
   const core = { info() {}, warning() {} };
   const fetchCalls = [];
-  const prevFetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
+  const restoreFetch = withFetchStub(async (url, init) => {
     fetchCalls.push({ url: String(url), body: JSON.parse(init.body) });
     return {
       ok: true,
       text: async () => JSON.stringify({ choices: [{ message: { content: llmAnswer } }] }),
     };
-  };
+  });
 
   try {
     await withEnv(
@@ -277,7 +276,7 @@ test('run triages resolved threads and opens a rules PR', async () => {
       }
     );
   } finally {
-    globalThis.fetch = prevFetch;
+    restoreFetch();
   }
 
   assert.equal(fetchCalls.length, 1);
@@ -320,18 +319,17 @@ test('run skips when nothing is eligible', async () => {
     rest: { pulls: { get: async () => ({ data: { head: { sha: 'a', ref: 'feat/x' }, base: { ref: 'main' } } }) } },
   };
   const core = { info() {}, warning() {} };
-  const prevFetch = globalThis.fetch;
-  globalThis.fetch = async () => {
+  const restoreFetch = withFetchStub(async () => {
     llmCalled += 1;
     throw new Error('LLM must not be called');
-  };
+  });
   try {
     await withEnv({ PR_NUMBER: '5', LLM_URL: 'http://llm.test/v1', OPENCODE_AUTH_TOKEN: 't' }, async () => {
       const run = require('../learn-from-ocr.cjs');
       await run({ github, context: { repo: { owner: 'orih-labs', repo: 'planning-poker' }, runId: 1 }, core });
     });
   } finally {
-    globalThis.fetch = prevFetch;
+    restoreFetch();
   }
   assert.equal(llmCalled, 0);
 });
