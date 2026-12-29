@@ -1,4 +1,5 @@
 const { callLlm } = require('./llm.cjs');
+const { readFileAt } = require('./repo-file.cjs');
 
 const EDGE_LEAD = /[\s"'`*_]/;
 const EDGE_TRAIL = /[\s"'`*_.]/;
@@ -40,18 +41,6 @@ function rangeLabel(range) {
 function sliceLines(text, range) {
   if (text == null || !range) return '';
   return String(text).split('\n').slice(range[0] - 1, range[1]).join('\n');
-}
-
-async function readFileAt(github, { owner, repo, path, ref }) {
-  if (!path || !ref) return null;
-  try {
-    const { data } = await github.rest.repos.getContent({ owner, repo, path, ref });
-    if (Array.isArray(data) || !data || data.content == null) return null;
-    return Buffer.from(data.content, 'base64').toString('utf8');
-  } catch (err) {
-    if (err.status === 404) return null;
-    throw err;
-  }
 }
 
 function buildVerifyPrompt({ root, range, oldCode, newCode, headFileMissing }) {

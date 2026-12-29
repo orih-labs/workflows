@@ -3,6 +3,7 @@
 // LLM endpoint.
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { withEnv } = require('./helpers.cjs');
 const {
   selectResolvedOcrThreads,
   threadHash,
@@ -14,7 +15,12 @@ const {
   skipReason,
 } = require('../learn-from-ocr.cjs');
 
-const OCR_ROOT = { databaseId: 11, body: '![bug · medium](b) <!-- ocr-1-2-ab12cd34 --> problem' };
+const OCR_ROOT = {
+  databaseId: 11,
+  body: '![bug · medium](b) <!-- ocr-1-2-ab12cd34 --> problem',
+  path: 'apps/server/src/example.ts',
+  original_commit_id: 'abc1234def567890',
+};
 
 function thread(overrides = {}) {
   return {
@@ -24,19 +30,6 @@ function thread(overrides = {}) {
     comments: { nodes: [OCR_ROOT] },
     ...overrides,
   };
-}
-
-async function withEnv(vars, fn) {
-  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
-  Object.assign(process.env, vars);
-  try {
-    await fn();
-  } finally {
-    for (const [k, v] of Object.entries(prev)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
 }
 
 test('selectResolvedOcrThreads keeps only resolved, unlearned, OCR-rooted threads', () => {
@@ -70,6 +63,8 @@ test('buildFindingItem strips html comments from the finding body', () => {
   assert.equal(item.index, 1);
   assert.equal(item.hash, 'ab12cd34');
   assert.equal(item.commentId, 11);
+  assert.equal(item.path, 'apps/server/src/example.ts');
+  assert.equal(item.originalCommitId, 'abc1234def567890');
   assert.ok(!item.body.includes('<!--'));
   assert.ok(item.body.includes('problem'));
 });
@@ -90,16 +85,18 @@ test('parseTriage keeps only well-formed verdicts and caps rules', () => {
         { index: 3, verdict: 'valid' }, // missing justification
       ],
       rules: [
-        { path: 'apps/**', rule: 'rule one' },
-        { rule: 'no path' },
-        { path: 42, rule: 'bad path' },
+        { finding: 1, path: 'apps/**', rule: 'rule one' },
+        { finding: 2, path: 'apps/**', rule: 'finding without a false-positive verdict' },
+        { path: 'apps/**', rule: 'rule without a finding' },
+        { finding: 1, rule: 'no path' },
+        { finding: 1, path: 42, rule: 'bad path' },
       ],
     }),
     { warning() {} }
   );
   assert.equal(parsed.verdicts.length, 1);
   assert.equal(parsed.verdicts[0].verdict, 'false_positive');
-  assert.equal(parsed.rules.length, 2);
+  assert.deepEqual(parsed.rules, [{ path: 'apps/**', rule: 'rule one' }]);
 });
 
 test('parseTriage returns null on non-JSON output', () => {
@@ -127,10 +124,11 @@ test('skipReason only skips self-generated learning branches', () => {
 });
 
 test('run triages resolved threads and opens a rules PR', async () => {
-  const calls = { replies: [], comments: [], files: [], refs: [], prs: [] };
+  const calls = { replies: [], comments: [], files: [], refs: [], prs: [], order: [] };
+  const track = (label) => calls.order.push(label);
   const llmAnswer = JSON.stringify({
     verdicts: [{ index: 1, verdict: 'false_positive', justification: 'the gate answers BANNED first' }],
-    rules: [{ path: 'apps/**', rule: 'do not report unsupported topologies' }],
+    rules: [{ finding: 1, path: 'apps/**', rule: 'do not report unsupported topologies' }],
   });
   const github = {
     graphql: async () => ({
@@ -146,8 +144,12 @@ test('run triages resolved threads and opens a rules PR', async () => {
             title: 'fix: something',
           },
         }),
-        createReplyForReviewComment: async (args) => calls.replies.push(args),
+        createReplyForReviewComment: async (args) => {
+          track('reply');
+          calls.replies.push(args);
+        },
         create: async (args) => {
+          track('pr');
           calls.prs.push(args);
           return { data: { html_url: 'https://github.com/orih-labs/planning-poker/pull/999' } };
         },
@@ -163,14 +165,34 @@ test('run triages resolved threads and opens a rules PR', async () => {
               },
             };
           }
+          if (path === 'apps/server/src/example.ts') {
+            return {
+              data: {
+                sha: 'f1',
+                content: Buffer.from('const example = 1;\n', 'utf8').toString('base64'),
+              },
+            };
+          }
           const err = new Error('not found');
           err.status = 404;
           throw err;
         },
-        createOrUpdateFileContents: async (args) => calls.files.push(`write:${args.path}`),
+        createOrUpdateFileContents: async (args) => {
+          track('write');
+          calls.files.push(`write:${args.path}`);
+        },
       },
-      git: { getRef: async () => ({ data: { object: { sha: 'base-sha' } } }), createRef: async (args) => calls.refs.push(args.ref) },
-      issues: { createComment: async (args) => calls.comments.push(args) },
+      git: {
+        getRef: async () => ({ data: { object: { sha: 'base-sha' } } }),
+        createRef: async (args) => {
+          track('ref');
+          calls.refs.push(args.ref);
+        },
+      },
+      issues: { createComment: async (args) => {
+        track('comment');
+        calls.comments.push(args);
+      } },
     },
   };
   const core = { info() {}, warning() {} };
@@ -208,7 +230,12 @@ test('run triages resolved threads and opens a rules PR', async () => {
   assert.equal(fetchCalls[0].body.messages[0].role, 'system');
   const userPayload = JSON.parse(fetchCalls[0].body.messages[1].content);
   assert.equal(userPayload.findings.length, 1);
-  assert.equal(userPayload.code[0].path, null || userPayload.code[0].path);
+  // The finding is verified against the code at the anchored commit as well as
+  // the current head.
+  assert.equal(userPayload.code[0].path, 'apps/server/src/example.ts');
+  assert.equal(userPayload.code[0].anchored_commit, 'abc1234');
+  assert.ok(userPayload.code[0].content.includes('const example = 1;'));
+  assert.ok(userPayload.code[0].anchored_content.includes('const example = 1;'));
 
   assert.equal(calls.replies.length, 1);
   assert.match(calls.replies[0].body, /^<!-- ocr-learned:\d+-1 -->/);
@@ -219,12 +246,15 @@ test('run triages resolved threads and opens a rules PR', async () => {
     calls.files.filter((p) => String(p).startsWith('write:')),
     ['write:.opencodereview/rule.json', 'write:.agents/rules/review-learnings.md']
   );
-  const writeRule = calls.files.indexOf('write:.opencodereview/rule.json');
-  assert.ok(writeRule >= 0);
   assert.equal(calls.prs.length, 1);
   assert.equal(calls.prs[0].title, 'chore(review): learn rules from OCR threads on pr #177');
   assert.equal(calls.comments.length, 1);
   assert.match(calls.comments[0].body, /distilled \*\*1\*\* new suppression rule/);
+
+  // Learned markers are only recorded after the durable outcome exists.
+  const replyAt = calls.order.indexOf('reply');
+  assert.ok(calls.order.indexOf('pr') < replyAt, 'the rules PR must exist before the learned markers');
+  assert.ok(calls.order.indexOf('comment') > replyAt);
 });
 
 test('run skips when nothing is eligible', async () => {

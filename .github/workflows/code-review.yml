@@ -134,7 +134,13 @@ jobs:
 
   learn-ocr:
     name: Learn from Resolved OCR Threads
+    # Sequenced after the OCR run so a `@orih resolve` command has resolved its
+    # threads before this job reads the thread state; `always()` keeps the
+    # learner alive when the review itself was skipped or failed, which carries
+    # no thread-state loss.
+    needs: [open-code-review]
     if: >-
+      always() &&
       (
         github.event_name == 'pull_request' &&
         !github.event.pull_request.draft &&

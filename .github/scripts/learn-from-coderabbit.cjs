@@ -1,25 +1,10 @@
 const { findSummaryComment } = require('./lib/summary.cjs');
 const { callLlm, parseExtraBody } = require('./lib/llm.cjs');
 const { newRules } = require('./lib/rule-dedup.cjs');
+const { getRepoFile } = require('./lib/repo-file.cjs');
 
 const START_MARKER = '<!-- ocr-learnings-added:start -->';
 const END_MARKER = '<!-- ocr-learnings-added:end -->';
-
-async function getRepoFile(github, core, owner, repoName, filePath, ref) {
-  try {
-    const { data } = await github.rest.repos.getContent({ owner, repo: repoName, path: filePath, ref });
-    if (Array.isArray(data) || !data.content) return { exists: false, sha: null, text: '' };
-    return {
-      exists: true,
-      sha: data.sha,
-      text: Buffer.from(data.content, 'base64').toString('utf8'),
-    };
-  } catch (err) {
-    if (err.status === 404) return { exists: false, sha: null, text: '' };
-    core.warning(`Could not read ${owner}/${repoName}/${filePath}@${ref} (HTTP ${err.status || '?'}): ${err.message}`);
-    throw err;
-  }
-}
 
 async function collectFeedback(github, { owner, sourceRepo, pr, review }) {
   const reviewComments = await github.paginate(
