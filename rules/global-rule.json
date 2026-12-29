@@ -14,6 +14,16 @@
       "path": "**/*.md",
       "rule": "When changing password, token, or credential validation rules, update setup instructions and example environment files to use generation commands that satisfy the new policy.",
       "merge_system_rule": true
+    },
+    {
+      "path": "**/*.test.*",
+      "rule": "When testing that a state is cleared or a request fails, deliver or trigger a subsequent event/request and assert the state remains cleared or the error belongs only to the new request, so stale state cannot mask regressions.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*",
+      "rule": "When a user explicitly leaves or disconnects from a session, track that explicit state and prevent later broadcasts or updates from restoring the cleared session state until the user explicitly rejoins.",
+      "merge_system_rule": true
     }
   ]
 }
