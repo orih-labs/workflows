@@ -115,38 +115,67 @@ function buildFindingItem(thread, index) {
 }
 
 /**
- * Builds the finding items and the code context each one is verified against.
+ * Resolves the repository that owns the PR head, so findings on fork pull
+ * requests are still verified against the code they were anchored to.
+ */
+function headRepository(owner, repo, pr) {
+  const fullName = pr && pr.head && pr.head.repo && pr.head.repo.full_name;
+  return fullName ? fullName.split('/') : [owner, repo];
+}
+
+function shortSha(commitId) {
+  return commitId ? String(commitId).slice(0, 7) : null;
+}
+
+async function readSliced(readFile, ref) {
+  const content = await readFile(ref);
+  return content == null ? null : content.slice(0, MAX_FILE_CHARS);
+}
+
+/**
+ * Builds the code context one finding is verified against.
  *
- * Reads go to the PR head repository, so findings on fork pull requests are
- * still verified against the code they were anchored to. The anchored commit
- * is read alongside the head: it decides "false when reported", without which
- * a finding that only stopped applying because the code moved on would look
- * like a false positive at head.
+ * The anchored commit is read alongside the head: it decides "false when
+ * reported", without which a finding that only stopped applying because the
+ * code moved on would look like a false positive at head.
+ */
+async function collectCodeItem({ github, headOwner, headRepoName, finding, headSha }) {
+  const readFile = (ref) =>
+    readFileAt(github, {
+      owner: headOwner,
+      repo: headRepoName,
+      path: finding.path,
+      ref,
+    });
+  return {
+    index: finding.index,
+    path: finding.path,
+    anchored_commit: shortSha(finding.originalCommitId),
+    content: await readSliced(readFile, headSha),
+    anchored_content: finding.originalCommitId
+      ? await readSliced(readFile, finding.originalCommitId)
+      : null,
+  };
+}
+
+/**
+ * Builds the finding items and the code context each one is verified against.
  */
 async function collectFindings({ github, owner, repo, pr, threads }) {
   const eligible = selectResolvedOcrThreads(threads);
   const findings = eligible.map((thread, i) => buildFindingItem(thread, i + 1));
-  const headRepo =
-    pr.head && pr.head.repo && pr.head.repo.full_name ? pr.head.repo.full_name : `${owner}/${repo}`;
-  const [headOwner, headRepoName] = headRepo.split('/');
+  const [headOwner, headRepoName] = headRepository(owner, repo, pr);
   const codeItems = [];
   for (const finding of findings) {
-    const readFile = (ref) =>
-      readFileAt(github, {
-        owner: headOwner,
-        repo: headRepoName,
-        path: finding.path,
-        ref,
-      });
-    const content = await readFile(pr.head.sha);
-    const originalContent = finding.originalCommitId ? await readFile(finding.originalCommitId) : null;
-    codeItems.push({
-      index: finding.index,
-      path: finding.path,
-      anchored_commit: finding.originalCommitId ? String(finding.originalCommitId).slice(0, 7) : null,
-      content: content == null ? null : content.slice(0, MAX_FILE_CHARS),
-      anchored_content: originalContent == null ? null : originalContent.slice(0, MAX_FILE_CHARS),
-    });
+    codeItems.push(
+      await collectCodeItem({
+        github,
+        headOwner,
+        headRepoName,
+        finding,
+        headSha: pr.head.sha,
+      })
+    );
   }
   return { findings, codeItems };
 }
@@ -208,6 +237,27 @@ async function triageFindings({ core, owner, repo, pr, rulesFile, findings, code
   return parseTriage(rawContent, core);
 }
 
+const VALID_VERDICTS = ['false_positive', 'valid', 'cannot_verify'];
+
+function isWellFormedVerdict(verdict) {
+  return Boolean(
+    verdict &&
+    Number.isInteger(verdict.index) &&
+    VALID_VERDICTS.includes(verdict.verdict) &&
+    typeof verdict.justification === 'string'
+  );
+}
+
+function isWellFormedRule(rule) {
+  return Boolean(
+    rule &&
+    typeof rule.rule === 'string' &&
+    rule.rule.trim().length > 0 &&
+    typeof rule.path === 'string' &&
+    rule.path.trim().length > 0
+  );
+}
+
 function parseTriage(rawContent, core) {
   const cleaned = String(rawContent || '')
     .replace(/^```(?:json)?\s*/i, '')
@@ -221,15 +271,7 @@ function parseTriage(rawContent, core) {
     core.warning(`Could not parse LLM triage response as JSON: ${cleaned.slice(0, 400)}`);
     return null;
   }
-  const verdicts = Array.isArray(parsed.verdicts)
-    ? parsed.verdicts.filter(
-        (v) =>
-          v &&
-          Number.isInteger(v.index) &&
-          ['false_positive', 'valid', 'cannot_verify'].includes(v.verdict) &&
-          typeof v.justification === 'string'
-      )
-    : [];
+  const verdicts = Array.isArray(parsed.verdicts) ? parsed.verdicts.filter(isWellFormedVerdict) : [];
   // A rule only survives when it names a finding judged false_positive: a
   // contradictory or malformed response can never mint an unsupported
   // suppression rule.
@@ -238,14 +280,7 @@ function parseTriage(rawContent, core) {
   );
   const rules = Array.isArray(parsed.rules)
     ? parsed.rules
-        .filter(
-          (r) =>
-            r &&
-            typeof r.rule === 'string' &&
-            r.rule.trim().length > 0 &&
-            typeof r.path === 'string' &&
-            r.path.trim().length > 0
-        )
+        .filter(isWellFormedRule)
         .filter((r) => falsePositiveIndexes.has(r.finding))
         .slice(0, MAX_RULES)
         .map((r) => ({
