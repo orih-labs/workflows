@@ -24,10 +24,10 @@ on:
         type: string
         default: "true"
       route_severity_below:
-        description: "Optional severity threshold for routing findings to the sticky summary. Empty keeps every finding inline."
+        description: "Route findings at-or-below this severity (critical, high, medium, low) from inline comments to the sticky summary. Empty keeps every finding inline."
         required: false
         type: string
-        default: ""
+        default: "medium"
       route_categories:
         description: "Optional categories routed to the sticky summary. Empty keeps every finding inline."
         required: false

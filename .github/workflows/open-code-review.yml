@@ -64,10 +64,10 @@ on:
         type: string
         default: "inclusive_iou"
       route_severity_below:
-        description: "Optional severity threshold (critical, high, medium, low) for routing findings to the sticky summary. Empty keeps every finding inline."
+        description: "Route findings at-or-below this severity (critical, high, medium, low) from inline comments to the sticky summary. Empty keeps every finding inline."
         required: false
         type: string
-        default: ""
+        default: "medium"
       route_categories:
         description: "Optional comma-separated categories (bug, security, performance, maintainability, test, style, documentation, other) routed to the sticky summary. Empty keeps every finding inline."
         required: false
