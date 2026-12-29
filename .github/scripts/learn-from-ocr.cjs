@@ -7,6 +7,9 @@
 // reporting a real problem. The triage reply marks the thread as processed and
 // distilled rules land as a pull request against the repository's own rules
 // file — a human merges it, never the bot.
+//
+// The exported function is a thin orchestration layer; each step lives in its
+// own helper below.
 
 const { hasOcrInlineMarker } = require('./lib/bot.cjs');
 const { callLlm, parseExtraBody } = require('./lib/llm.cjs');
@@ -18,6 +21,8 @@ const LEARNED_MARKER = '<!-- ocr-learned:';
 const MAX_THREADS_PER_RUN = 6;
 const MAX_FILE_CHARS = 8000;
 const MAX_RULES = 3;
+const DEFAULT_RULES_PATH = '.opencodereview/rule.json';
+const DEFAULT_BRANCH_PREFIX = 'chore/learn-ocr-';
 
 /** Hash the finding marker stamps every OCR inline thread root with. */
 function threadHash(thread) {
@@ -33,24 +38,56 @@ function isLearned(thread) {
 }
 
 /**
- * Picks the OCR threads this run may learn from: resolved by a human or by the
- * outdated sweep, rooted in an OCR finding, and never processed before.
+ * True when a thread qualifies for learning this run: resolved by a human or
+ * by the outdated sweep, rooted in an OCR finding, and never processed before.
+ *
+ * @param {object} thread - One review thread as listed by {@link listReviewThreads}.
+ * @returns {boolean} The eligibility verdict.
+ */
+function isEligibleOcrThread(thread) {
+  if (!thread || thread.isResolved !== true) return false;
+  const root = (thread.comments && thread.comments.nodes && thread.comments.nodes[0]) || null;
+  if (!root || !root.databaseId || !hasOcrInlineMarker(root.body)) return false;
+  return !isLearned(thread);
+}
+
+/**
+ * Picks the OCR threads this run may learn from, oldest first.
  *
  * @param {Array} threads - Review threads as listed by {@link listReviewThreads}.
  * @param {object} options - Cap for one run, so a triage burst cannot balloon.
- * @returns {Array} The eligible threads, oldest first.
+ * @returns {Array} The eligible threads, capped.
  */
 function selectResolvedOcrThreads(threads, { max = MAX_THREADS_PER_RUN } = {}) {
-  const selected = [];
-  for (const thread of threads) {
-    if (selected.length >= max) break;
-    if (!thread.isResolved) continue;
-    const root = (thread.comments && thread.comments.nodes && thread.comments.nodes[0]) || null;
-    if (!root || !root.databaseId || !hasOcrInlineMarker(root.body)) continue;
-    if (isLearned(thread)) continue;
-    selected.push(thread);
+  return (threads || []).filter(isEligibleOcrThread).slice(0, max);
+}
+
+/** Reads the run configuration from the environment, failing fast on a bad PR number. */
+function readSettings(env) {
+  const prNumber = Number(env.PR_NUMBER);
+  if (!Number.isInteger(prNumber) || prNumber <= 0) {
+    throw new Error(`Invalid PR_NUMBER: ${env.PR_NUMBER || '(empty)'}`);
   }
-  return selected;
+  return {
+    prNumber,
+    rulesPath: env.RULES_PATH || DEFAULT_RULES_PATH,
+    learningsPath: env.LEARNINGS_PATH || '',
+    branchPrefix: env.PR_BRANCH_PREFIX || DEFAULT_BRANCH_PREFIX,
+  };
+}
+
+function skipReason(pr, branchPrefix) {
+  if (!pr || !pr.head || !pr.head.ref) return 'Event does not contain a pull request; skipping.';
+  if (branchPrefix && pr.head.ref.startsWith(branchPrefix)) {
+    return `Skipping self-generated learning PR branch: ${pr.head.ref}`;
+  }
+  return '';
+}
+
+/** Loads the pull request and the self-trigger skip decision. */
+async function loadPullRequest({ github, owner, repo, prNumber, branchPrefix }) {
+  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+  return { pr, skip: skipReason(pr, branchPrefix) };
 }
 
 /**
@@ -78,17 +115,49 @@ function buildFindingItem(thread, index) {
 }
 
 /**
- * Detects the indentation of a JSON rules file, so an updated file keeps the
- * style its repository formats it with instead of forcing the generator's.
+ * Builds the finding items and the code context each one is verified against.
  *
- * @param {string} text - Current file content.
- * @returns {number} Spaces per indent level; 2 when nothing else is detectable.
+ * Reads go to the PR head repository, so findings on fork pull requests are
+ * still verified against the code they were anchored to. The anchored commit
+ * is read alongside the head: it decides "false when reported", without which
+ * a finding that only stopped applying because the code moved on would look
+ * like a false positive at head.
  */
-function detectIndent(text) {
-  const secondLine = String(text || '').split('\n', 2)[1] || '';
-  const match = secondLine.match(/^( +)"[^"]+"/);
-  if (match) return match[1].length;
-  return 2;
+async function collectFindings({ github, owner, repo, pr, threads }) {
+  const eligible = selectResolvedOcrThreads(threads);
+  const findings = eligible.map((thread, i) => buildFindingItem(thread, i + 1));
+  const headRepo =
+    pr.head && pr.head.repo && pr.head.repo.full_name ? pr.head.repo.full_name : `${owner}/${repo}`;
+  const [headOwner, headRepoName] = headRepo.split('/');
+  const codeItems = [];
+  for (const finding of findings) {
+    const readFile = (ref) =>
+      readFileAt(github, {
+        owner: headOwner,
+        repo: headRepoName,
+        path: finding.path,
+        ref,
+      });
+    const content = await readFile(pr.head.sha);
+    const originalContent = finding.originalCommitId ? await readFile(finding.originalCommitId) : null;
+    codeItems.push({
+      index: finding.index,
+      path: finding.path,
+      anchored_commit: finding.originalCommitId ? String(finding.originalCommitId).slice(0, 7) : null,
+      content: content == null ? null : content.slice(0, MAX_FILE_CHARS),
+      anchored_content: originalContent == null ? null : originalContent.slice(0, MAX_FILE_CHARS),
+    });
+  }
+  return { findings, codeItems };
+}
+
+/** Loads the repository's rules file and the optional learnings log. */
+async function loadRuleFiles({ github, core, owner, repo, pr, rulesPath, learningsPath }) {
+  const rulesFile = await getRepoFile(github, core, owner, repo, rulesPath, pr.base.ref);
+  const learningsFile = learningsPath
+    ? await getRepoFile(github, core, owner, repo, learningsPath, pr.base.ref)
+    : null;
+  return { rulesFile, learningsFile };
 }
 
 function buildTriagePrompts({ owner, sourceRepo, pr, rulesFile, findings, codeItems }) {
@@ -114,6 +183,29 @@ function buildTriagePrompts({ owner, sourceRepo, pr, rulesFile, findings, codeIt
     code: codeItems,
   });
   return { systemPrompt, userPrompt };
+}
+
+/** Runs the verification prompt and parses the triage it returns. */
+async function triageFindings({ core, owner, repo, pr, rulesFile, findings, codeItems }) {
+  const { systemPrompt, userPrompt } = buildTriagePrompts({
+    owner,
+    sourceRepo: repo,
+    pr,
+    rulesFile,
+    findings,
+    codeItems,
+  });
+  const rawContent = await callLlm({
+    env: {
+      ...process.env,
+      LLM_EXTRA_BODY: JSON.stringify({ ...parseExtraBody(process.env.LLM_EXTRA_BODY, core), thinking: { type: 'disabled' } }),
+    },
+    systemPrompt,
+    userPrompt,
+    temperature: 0.1,
+    core,
+  });
+  return parseTriage(rawContent, core);
 }
 
 function parseTriage(rawContent, core) {
@@ -164,10 +256,50 @@ function parseTriage(rawContent, core) {
   return { verdicts, rules };
 }
 
+/**
+ * Detects the indentation of a JSON rules file, so an updated file keeps the
+ * style its repository formats it with instead of forcing the generator's.
+ *
+ * @param {string} text - Current file content.
+ * @returns {number} Spaces per indent level; 2 when nothing else is detectable.
+ */
+function detectIndent(text) {
+  const secondLine = String(text || '').split('\n', 2)[1] || '';
+  const match = secondLine.match(/^( +)"[^"]+"/);
+  if (match) return match[1].length;
+  return 2;
+}
+
+/**
+ * Merges the candidate rules into the parsed rules config, deduplicated
+ * against what the repository already carries.
+ */
+function mergeRules({ repo, rulesPath, rulesFile, candidates }) {
+  let ocrConfig = { rules: [] };
+  if (rulesFile.exists && rulesFile.text.trim()) {
+    try {
+      const parsed = JSON.parse(rulesFile.text);
+      ocrConfig = parsed && Array.isArray(parsed.rules) ? parsed : { rules: [] };
+    } catch (err) {
+      throw new Error(`Existing ${repo}/${rulesPath} is not valid JSON: ${err.message}`);
+    }
+  }
+  const rules = newRules(candidates, ocrConfig);
+  return { ocrConfig, rules };
+}
+
 function verdictFor(findings, verdicts, index) {
   const verdict = verdicts.find((v) => v.index === index);
   if (verdict) return verdict;
   return { index, verdict: 'cannot_verify', justification: 'no verdict returned for this finding' };
+}
+
+/** One Markdown bullet per finding, for the PR body and the learnings log. */
+function buildVerdictLines(findings, verdicts) {
+  return findings.map((f) => {
+    const verdict = verdictFor(findings, verdicts, f.index);
+    return `- **#${f.index}** (\`${f.path || 'summary'}\`) \`${verdict.verdict}\` — ${String(verdict.justification || '').replace(/\s+/g, ' ').trim().slice(0, 300)}`;
+  });
 }
 
 function buildTriageReply(verdict) {
@@ -281,166 +413,159 @@ async function openRulesPr({ github, core, owner, repo, baseBranch, branchName, 
   return rulesPr;
 }
 
-function skipReason(pr, branchPrefix) {
-  if (!pr || !pr.head || !pr.head.ref) return 'Event does not contain a pull request; skipping.';
-  if (branchPrefix && pr.head.ref.startsWith(branchPrefix)) {
-    return `Skipping self-generated learning PR branch: ${pr.head.ref}`;
+/** Materializes the updated files and opens the rules PR on the repository. */
+async function openLearnedRules({ github, context, core, owner, repo, pr, settings, rulesFile, learningsFile, ocrConfig, rules, verdictLines }) {
+  const indent = detectIndent(rulesFile.text);
+  for (const r of rules) {
+    ocrConfig.rules.push({ path: r.path, rule: r.rule, merge_system_rule: true });
   }
-  return '';
+  const updatedRulesJson = JSON.stringify(ocrConfig, null, indent) + '\n';
+  const updatedLearnings = settings.learningsPath
+    ? `${learningsFile.exists ? learningsFile.text.trimEnd() + '\n' : ''}${buildLearningsSection({ owner, sourceRepo: repo, pr, verdictLines, rules })}`
+    : '';
+  const commitMsg = `chore(review): learn rules from OCR threads on pr #${pr.number}`;
+  const safeRepo = repo.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+  return openRulesPr({
+    github,
+    core,
+    owner,
+    repo,
+    baseBranch: pr.base.ref,
+    branchName: `${settings.branchPrefix}${safeRepo}-pr-${pr.number}-${context.runId}`,
+    rulesPath: settings.rulesPath,
+    rulesFile,
+    updatedRulesJson,
+    learningsPath: settings.learningsPath,
+    learningsFile,
+    updatedLearnings,
+    commitMsg,
+    body: buildPrBody({ owner, sourceRepo: repo, pr, rulesPath: settings.rulesPath, rules, verdictLines }),
+  });
+}
+
+async function announceTriage({ github, owner, repo, prNumber, findings, rules, rulesPr }) {
+  await github.rest.issues.createComment({
+    owner,
+    repo,
+    issue_number: prNumber,
+    body: `Triaged **${findings.length}** resolved OpenCodeReview thread(s) and distilled **${rules.length}** new suppression rule(s). Review in ${rulesPr.html_url}`,
+  });
 }
 
 module.exports = async ({ github, context, core }) => {
   const { owner, repo: sourceRepo } = context.repo;
-  const rulesPath = process.env.RULES_PATH || '.opencodereview/rule.json';
-  const learningsPath = process.env.LEARNINGS_PATH || '';
-  const branchPrefix = process.env.PR_BRANCH_PREFIX || 'chore/learn-ocr-';
-  const prNumber = Number(process.env.PR_NUMBER);
-  if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new Error(`Invalid PR_NUMBER: ${process.env.PR_NUMBER || '(empty)'}`);
-  }
+  const settings = readSettings(process.env);
 
-  const { data: pr } = await github.rest.pulls.get({ owner, repo: sourceRepo, pull_number: prNumber });
-  const skip = skipReason(pr, branchPrefix);
+  const { pr, skip } = await loadPullRequest({
+    github,
+    owner,
+    repo: sourceRepo,
+    prNumber: settings.prNumber,
+    branchPrefix: settings.branchPrefix,
+  });
   if (skip) {
     core.info(skip);
     return;
   }
 
-  const threads = await listReviewThreads(github, { owner, repo: sourceRepo, prNumber });
-  const eligible = selectResolvedOcrThreads(threads);
-  if (eligible.length === 0) {
+  const threads = await listReviewThreads(github, { owner, repo: sourceRepo, prNumber: settings.prNumber });
+  const { findings, codeItems } = await collectFindings({ github, owner, repo: sourceRepo, pr, threads });
+  if (findings.length === 0) {
     core.info('No resolved unlearned OCR threads on this pull request; skipping.');
     return;
   }
 
-  const findings = eligible.map((thread, i) => buildFindingItem(thread, i + 1));
-
-  // Reads go to the PR head repository, so findings on fork pull requests are
-  // still verified against the code they were anchored to.
-  const headRepo = pr.head && pr.head.repo && pr.head.repo.full_name ? pr.head.repo.full_name : `${owner}/${sourceRepo}`;
-  const [headOwner, headRepoName] = headRepo.split('/');
-  const codeItems = [];
-  for (const finding of findings) {
-    const readFile = (ref) =>
-      readFileAt(github, {
-        owner: headOwner,
-        repo: headRepoName,
-        path: finding.path,
-        ref,
-      });
-    const content = await readFile(pr.head.sha);
-    // The commit the finding was anchored to decides "false when reported":
-    // without it a finding that only stopped applying because the code moved
-    // on would look like a false positive at head.
-    const originalContent = finding.originalCommitId ? await readFile(finding.originalCommitId) : null;
-    codeItems.push({
-      index: finding.index,
-      path: finding.path,
-      anchored_commit: finding.originalCommitId ? String(finding.originalCommitId).slice(0, 7) : null,
-      content: content == null ? null : content.slice(0, MAX_FILE_CHARS),
-      anchored_content: originalContent == null ? null : originalContent.slice(0, MAX_FILE_CHARS),
-    });
-  }
-
-  const rulesFile = await getRepoFile(github, core, owner, sourceRepo, rulesPath, pr.base.ref);
-  const learningsFile = learningsPath
-    ? await getRepoFile(github, core, owner, sourceRepo, learningsPath, pr.base.ref)
-    : null;
-
-  const { systemPrompt, userPrompt } = buildTriagePrompts({
+  const { rulesFile, learningsFile } = await loadRuleFiles({
+    github,
+    core,
     owner,
-    sourceRepo,
+    repo: sourceRepo,
+    pr,
+    rulesPath: settings.rulesPath,
+    learningsPath: settings.learningsPath,
+  });
+  const triage = await triageFindings({
+    core,
+    owner,
+    repo: sourceRepo,
     pr,
     rulesFile,
     findings,
     codeItems,
   });
-  const rawContent = await callLlm({
-    env: {
-      ...process.env,
-      LLM_EXTRA_BODY: JSON.stringify({ ...parseExtraBody(process.env.LLM_EXTRA_BODY, core), thinking: { type: 'disabled' } }),
-    },
-    systemPrompt,
-    userPrompt,
-    temperature: 0.1,
-    core,
-  });
-
-  const triage = parseTriage(rawContent, core);
   if (!triage) return;
-  const { verdicts, rules: candidates } = triage;
 
-  let ocrConfig = { rules: [] };
-  if (rulesFile.exists && rulesFile.text.trim()) {
-    try {
-      const parsed = JSON.parse(rulesFile.text);
-      ocrConfig = parsed && Array.isArray(parsed.rules) ? parsed : { rules: [] };
-    } catch (err) {
-      throw new Error(`Existing ${sourceRepo}/${rulesPath} is not valid JSON: ${err.message}`);
-    }
-  }
-  const rules = newRules(candidates, ocrConfig);
-
-  const verdictLines = findings.map((f) => {
-    const verdict = verdictFor(findings, verdicts, f.index);
-    return `- **#${f.index}** (\`${f.path || 'summary'}\`) \`${verdict.verdict}\` — ${String(verdict.justification || '').replace(/\s+/g, ' ').trim().slice(0, 300)}`;
+  const { ocrConfig, rules } = mergeRules({
+    repo: sourceRepo,
+    rulesPath: settings.rulesPath,
+    rulesFile,
+    candidates: triage.rules,
   });
+  const verdictLines = buildVerdictLines(findings, triage.verdicts);
 
   // The learned markers land only after the durable outcome exists: a rules PR
   // (or the decision that no rule qualifies). Posting them earlier would let a
   // failure in between cost the lessons for good, since re-runs skip learned
   // threads.
   if (rules.length === 0) {
-    const replied = await postTriageReplies({ github, owner, repo: sourceRepo, prNumber, findings, verdicts, core });
+    const replied = await postTriageReplies({
+      github,
+      owner,
+      repo: sourceRepo,
+      prNumber: settings.prNumber,
+      findings,
+      verdicts: triage.verdicts,
+      core,
+    });
     core.info(`Triaged ${findings.length} resolved OCR thread(s); replied on ${replied}. No new suppression rules distilled.`);
     return;
   }
 
-  const indent = detectIndent(rulesFile.text);
-  for (const r of rules) {
-    ocrConfig.rules.push({ path: r.path, rule: r.rule, merge_system_rule: true });
-  }
-  const updatedRulesJson = JSON.stringify(ocrConfig, null, indent) + '\n';
-  const updatedLearnings = learningsPath
-    ? `${learningsFile.exists ? learningsFile.text.trimEnd() + '\n' : ''}${buildLearningsSection({ owner, sourceRepo, pr, verdictLines, rules })}`
-    : '';
-  const commitMsg = `chore(review): learn rules from OCR threads on pr #${pr.number}`;
-  const safeRepo = sourceRepo.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
-
-  const rulesPr = await openRulesPr({
+  const rulesPr = await openLearnedRules({
     github,
+    context,
     core,
     owner,
     repo: sourceRepo,
-    baseBranch: pr.base.ref,
-    branchName: `${branchPrefix}${safeRepo}-pr-${pr.number}-${context.runId}`,
-    rulesPath,
+    pr,
+    settings,
     rulesFile,
-    updatedRulesJson,
-    learningsPath,
     learningsFile,
-    updatedLearnings,
-    commitMsg,
-    body: buildPrBody({ owner, sourceRepo, pr, rulesPath, rules, verdictLines }),
+    ocrConfig,
+    rules,
+    verdictLines,
   });
 
   // Only now that the rules PR exists may the threads be marked learned.
-  const replied = await postTriageReplies({ github, owner, repo: sourceRepo, prNumber, findings, verdicts, core });
-  core.info(`Triaged ${findings.length} resolved OCR thread(s); replied on ${replied}.`);
-
-  await github.rest.issues.createComment({
+  const replied = await postTriageReplies({
+    github,
     owner,
     repo: sourceRepo,
-    issue_number: prNumber,
-    body: `Triaged **${findings.length}** resolved OpenCodeReview thread(s) and distilled **${rules.length}** new suppression rule(s). Review in ${rulesPr.html_url}`,
+    prNumber: settings.prNumber,
+    findings,
+    verdicts: triage.verdicts,
+    core,
+  });
+  core.info(`Triaged ${findings.length} resolved OCR thread(s); replied on ${replied}.`);
+
+  await announceTriage({
+    github,
+    owner,
+    repo: sourceRepo,
+    prNumber: settings.prNumber,
+    findings,
+    rules,
+    rulesPr,
   });
 };
 
 module.exports.selectResolvedOcrThreads = selectResolvedOcrThreads;
+module.exports.isEligibleOcrThread = isEligibleOcrThread;
 module.exports.threadHash = threadHash;
 module.exports.buildFindingItem = buildFindingItem;
 module.exports.detectIndent = detectIndent;
 module.exports.parseTriage = parseTriage;
 module.exports.verdictFor = verdictFor;
 module.exports.buildTriageReply = buildTriageReply;
+module.exports.readSettings = readSettings;
 module.exports.skipReason = skipReason;

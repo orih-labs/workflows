@@ -6,12 +6,14 @@ const test = require('node:test');
 const { withEnv } = require('./helpers.cjs');
 const {
   selectResolvedOcrThreads,
+  isEligibleOcrThread,
   threadHash,
   buildFindingItem,
   detectIndent,
   parseTriage,
   verdictFor,
   buildTriageReply,
+  readSettings,
   skipReason,
 } = require('../learn-from-ocr.cjs');
 
@@ -48,6 +50,52 @@ test('selectResolvedOcrThreads caps the run', () => {
   const threads = Array.from({ length: 9 }, (_, i) => thread({ id: `T${i}` }));
   assert.equal(selectResolvedOcrThreads(threads).length, 6);
   assert.equal(selectResolvedOcrThreads(threads, { max: 2 }).length, 2);
+  // Boundary values of the cap itself.
+  assert.equal(selectResolvedOcrThreads(threads, { max: 0 }).length, 0);
+  assert.equal(selectResolvedOcrThreads(threads, { max: 9 }).length, 9);
+  assert.equal(selectResolvedOcrThreads(threads, { max: 20 }).length, 9);
+  assert.equal(selectResolvedOcrThreads([], { max: 5 }).length, 0);
+  assert.equal(selectResolvedOcrThreads(undefined).length, 0);
+});
+
+test('isEligibleOcrThread rejects malformed threads without throwing', () => {
+  assert.equal(isEligibleOcrThread(null), false);
+  assert.equal(isEligibleOcrThread({}), false);
+  assert.equal(isEligibleOcrThread({ comments: {} }), false);
+  assert.equal(isEligibleOcrThread({ comments: { nodes: [] } }), false);
+  assert.equal(isEligibleOcrThread({ comments: { nodes: [{}] } }), false);
+  assert.equal(isEligibleOcrThread({ isResolved: true }), false);
+  // A falsy resolved state is not an eligibility signal.
+  assert.equal(isEligibleOcrThread({ isResolved: 'true', comments: { nodes: [OCR_ROOT] } }), false);
+  assert.equal(isEligibleOcrThread(thread()), true);
+});
+
+test('isEligibleOcrThread rejects learned markers wherever they sit', () => {
+  assert.equal(isEligibleOcrThread(thread({ comments: { nodes: [OCR_ROOT, { databaseId: 41, body: '<!-- ocr-learned:1-1 -->' }] } })), false);
+  assert.equal(isEligibleOcrThread(thread({ comments: { nodes: [OCR_ROOT, { databaseId: 41, body: 'chat <!-- ocr-learned:1-1 -->' }] } })), false);
+  // A reply that only mentions the marker in prose is not a learning marker.
+  assert.equal(isEligibleOcrThread(thread({ comments: { nodes: [OCR_ROOT, { databaseId: 41, body: 'someone mentioned ocr-learned in prose' }] } })), true);
+  // A thread whose root is not an OCR finding is never eligible, learned or not.
+  assert.equal(isEligibleOcrThread(thread({ comments: { nodes: [{ databaseId: 41, body: '<!-- ocr-learned-other -->' }, OCR_ROOT] } })), false);
+});
+
+test('readSettings validates the PR number and applies defaults', async () => {
+  await withEnv({ PR_NUMBER: '', RULES_PATH: '', LEARNINGS_PATH: '', PR_BRANCH_PREFIX: '' }, async () => {
+    assert.throws(() => readSettings(process.env), /Invalid PR_NUMBER/);
+    assert.throws(() => readSettings({ PR_NUMBER: '0' }), /Invalid PR_NUMBER/);
+    assert.throws(() => readSettings({ PR_NUMBER: 'nope' }), /Invalid PR_NUMBER/);
+    const settings = readSettings({ PR_NUMBER: '42' });
+    assert.deepEqual(settings, {
+      prNumber: 42,
+      rulesPath: '.opencodereview/rule.json',
+      learningsPath: '',
+      branchPrefix: 'chore/learn-ocr-',
+    });
+    const custom = readSettings({ PR_NUMBER: '7', RULES_PATH: 'a.json', LEARNINGS_PATH: 'b.md', PR_BRANCH_PREFIX: 'p-' });
+    assert.equal(custom.rulesPath, 'a.json');
+    assert.equal(custom.learningsPath, 'b.md');
+    assert.equal(custom.branchPrefix, 'p-');
+  });
 });
 
 test('threadHash falls back to the comment id when the marker is missing', () => {
