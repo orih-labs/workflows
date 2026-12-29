@@ -119,3 +119,5 @@ module.exports = async ({ github, context, core }) => {
   }
   core.info(`Resolved ${resolved} outdated thread(s); posted explanation on ${replied} OCR thread(s).`);
 };
+
+module.exports.listReviewThreads = listReviewThreads;

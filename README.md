@@ -7,6 +7,7 @@ It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
 - **`open-code-review.yml`** (`alibaba/open-code-review`): incremental, sticky-summary, auto-resolving PR reviewer tuned for **OpenCode Go (`deepseek-v4.1-flash`)** with `thinking: disabled`, `x-opencode-session`, progress/status updates, all findings inline by default, inline `@orih explain` / `@orih resolve` commands, emoji reactions, AI-agent fix prompts, an optional LLM walkthrough, silent auto-resolution of outdated findings (the count is folded into the sticky summary instead of a per-thread reply), hourly verification of resolved findings via `reopen-resolved-poll.yml` (reopens a thread whose finding still reproduces at head), and `auto_approve_when_clean` (default `"true"`).
 - **CodeRabbit clean gate**: once OCR finishes with zero findings, automatically posts `@coderabbitai review` (using optional human PAT `CODERABBIT_TRIGGER_TOKEN`) or posts a manual trigger reminder.
 - **`learn-from-coderabbit.yml`**: listens for `coderabbitai[bot]` reviews across any org repository, distills new reusable rules with `deepseek-v4.1-flash`, and opens a PR in **`orih-labs/workflows`** updating [`rules/global-learnings.md`](rules/global-learnings.md) and [`rules/global-rule.json`](rules/global-rule.json) — which `open-code-review.yml` merges automatically on every future PR across the organization. The source PR's OCR sticky summary is updated with the new rules.
+- **`learn-from-ocr.yml`**: repository-scoped learning loop for OCR's own findings. After a finding is resolved (manually or by the outdated sweep), the resolved-but-unlearned threads are triaged on the next review run: each one is re-verified against the current code before anything is learned, the triage verdict is posted as a thread reply, and only findings judged false positives are distilled into suppression rules that open a PR against the repository's own rules file (`.opencodereview/rule.json`), which the next review merges automatically. A human merges the PR; the loop never auto-merges.
 
 ---
 
@@ -30,13 +31,15 @@ It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
 │   │   ├── inline-command.cjs       # @orih explain / @orih resolve in inline threads
 │   │   ├── status-finalize.cjs      # Completion/failure summary + walkthrough/learnings
 │   │   ├── command-reaction-finalize.cjs
-│   │   └── learn-from-coderabbit.cjs
+│   │   ├── learn-from-coderabbit.cjs
+│   │   └── learn-from-ocr.cjs       # Triages resolved OCR threads and distills repo rules
 │   └── workflows/
 │       ├── code-review.yml              # Unified reusable workflow (entrypoint for all repos)
 │       ├── code-review-caller.yml       # Dogfood caller for this repository
 │       ├── open-code-review.yml         # Internal OCR workflow + CodeRabbit clean gate (thin wrappers)
 │       ├── reopen-resolved-poll.yml     # Hourly (`23 * * * *`) re-check of resolved OCR findings
-│       └── learn-from-coderabbit.yml    # Internal Hermes-style global learning loop (thin wrapper)
+│       ├── learn-from-coderabbit.yml    # Internal Hermes-style global learning loop (thin wrapper)
+│       └── learn-from-ocr.yml           # Internal repository-scoped OCR learning loop (thin wrapper)
 ├── rules/
 │   ├── global-learnings.md          # Human-readable global rules log
 │   └── global-rule.json             # Global OpenCodeReview rules (auto-merged)

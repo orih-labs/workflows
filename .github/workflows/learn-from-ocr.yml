@@ -1,0 +1,140 @@
+name: Learn from OpenCodeReview (Reusable Workflow)
+
+on:
+  workflow_call:
+    inputs:
+      llm_url:
+        description: "OpenAI-compatible LLM endpoint URL (default: OpenCode Go)"
+        required: false
+        type: string
+        default: "https://opencode.ai/inference/go/openai/v1"
+      llm_model:
+        description: "Model ID used to triage threads and distill rules (default: deepseek-v4.1-flash)"
+        required: false
+        type: string
+        default: "deepseek-v4.1-flash"
+      llm_timeout:
+        description: "LLM request timeout in seconds"
+        required: false
+        type: string
+        default: "180"
+      rules_path:
+        description: "Repository-level OCR rules JSON the learned rules are appended to"
+        required: false
+        type: string
+        default: ".opencodereview/rule.json"
+      learnings_path:
+        description: "Optional Markdown learnings log in the repository; empty skips the log update"
+        required: false
+        type: string
+        default: ""
+      pr_branch_prefix:
+        description: "Branch prefix for generated learning PRs (used to prevent self-trigger loops)"
+        required: false
+        type: string
+        default: "chore/learn-ocr-"
+      scripts_ref:
+        description: "Optional full 40-character commit SHA of orih-labs/workflows providing .github/scripts. Empty uses the commit of this workflow (job.workflow_sha). Branch and tag names are rejected."
+        required: false
+        type: string
+        default: ""
+    secrets:
+      APP_ID:
+        description: "GitHub App ID used to open learning PRs under the bot identity"
+        required: true
+      APP_PRIVATE_KEY:
+        description: "GitHub App private key (PEM)"
+        required: true
+      OPENCODE_CLIENT_ID:
+        description: "OpenCode OAuth client ID for OIDC token exchange (preferred over static key)"
+        required: false
+      OPENCODE_API_KEY:
+        description: "Static OpenCode API key (optional alternative to OPENCODE_CLIENT_ID)"
+        required: false
+
+jobs:
+  learn-ocr:
+    name: Learn from Resolved OCR Threads
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Resolve workflow scripts commit
+        id: scripts
+        env:
+          INPUT_SCRIPTS_REF: ${{ inputs.scripts_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          ref="${INPUT_SCRIPTS_REF:-$WORKFLOW_SHA}"
+          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::scripts_ref must be a full 40-character commit SHA (got '${ref}')"
+            exit 1
+          fi
+          echo "sha=${ref}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout workflow scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ job.workflow_repository || 'orih-labs/workflows' }}
+          ref: ${{ steps.scripts.outputs.sha }}
+          path: .ocr-workflows
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Stage workflow scripts
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const src = path.resolve('.ocr-workflows/.github/scripts');
+            const dest = path.join(process.env.RUNNER_TEMP, 'ocr-scripts');
+            if (!fs.existsSync(src)) throw new Error(`Workflow scripts not found at ${src}`);
+            fs.rmSync(dest, { recursive: true, force: true });
+            fs.cpSync(src, dest, { recursive: true });
+            fs.rmSync(path.resolve('.ocr-workflows'), { recursive: true, force: true });
+            core.info(`Staged OpenCodeReview scripts in ${dest}`);
+
+      - name: Resolve OpenCode credentials
+        id: creds
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          INPUT_LLM_URL: ${{ inputs.llm_url }}
+          SECRET_OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+          SECRET_OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          REPO_ID: ${{ github.repository_id }}
+          PR_NUMBER: learn-ocr_${{ github.event.pull_request.number || github.event.issue.number }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/resolve-credentials.cjs`)({ github, context, core });
+
+      - name: Triage resolved OCR threads and distill rules PR
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          LLM_URL: ${{ inputs.llm_url }}
+          LLM_MODEL: ${{ inputs.llm_model }}
+          LLM_TIMEOUT: ${{ inputs.llm_timeout }}
+          LLM_EXTRA_HEADERS: ${{ steps.creds.outputs.extra_headers }}
+          RULES_PATH: ${{ inputs.rules_path }}
+          LEARNINGS_PATH: ${{ inputs.learnings_path }}
+          PR_BRANCH_PREFIX: ${{ inputs.pr_branch_prefix }}
+          REPO_ID: ${{ github.repository_id }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            await require(`${process.env.RUNNER_TEMP}/ocr-scripts/learn-from-ocr.cjs`)({ github, context, core });

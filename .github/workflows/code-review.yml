@@ -65,7 +65,7 @@ jobs:
         !github.event.pull_request.draft &&
         github.event.pull_request.user.type != 'Bot' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        !startsWith(github.event.pull_request.head.ref, 'chore/learn-coderabbit-')
+        !startsWith(github.event.pull_request.head.ref, 'chore/learn-')
       ) ||
       (
         github.event_name == 'issue_comment' &&
@@ -115,7 +115,7 @@ jobs:
       github.event.review.user.login == 'coderabbitai[bot]' &&
       (github.event.review.state == 'commented' || github.event.review.state == 'changes_requested') &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      !startsWith(github.event.pull_request.head.ref, 'chore/learn-coderabbit-')
+      !startsWith(github.event.pull_request.head.ref, 'chore/learn-')
     concurrency:
       group: learn-from-coderabbit-${{ github.event.pull_request.number }}
       cancel-in-progress: true
@@ -129,5 +129,37 @@ jobs:
       llm_url: ${{ inputs.llm_url }}
       llm_model: ${{ inputs.llm_model }}
       target_repo: ${{ inputs.global_rules_repo }}
+      scripts_ref: ${{ inputs.scripts_ref }}
+    secrets: inherit
+
+  learn-ocr:
+    name: Learn from Resolved OCR Threads
+    if: >-
+      (
+        github.event_name == 'pull_request' &&
+        !github.event.pull_request.draft &&
+        github.event.pull_request.user.type != 'Bot' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        !startsWith(github.event.pull_request.head.ref, 'chore/learn-')
+      ) ||
+      (
+        github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request != null &&
+        github.event.comment.user.type != 'Bot' &&
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+        startsWith(github.event.comment.body, '@orih resolve')
+      )
+    concurrency:
+      group: learn-from-ocr-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+    uses: ./.github/workflows/learn-from-ocr.yml
+    with:
+      llm_url: ${{ inputs.llm_url }}
+      llm_model: ${{ inputs.llm_model }}
       scripts_ref: ${{ inputs.scripts_ref }}
     secrets: inherit
