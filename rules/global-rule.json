@@ -29,6 +29,21 @@
       "path": "**/*.test.ts",
       "rule": "When testing a token or credential comparison, include the credential in every request under test so the test exercises the intended comparison rather than a credential-less path.",
       "merge_system_rule": true
+    },
+    {
+      "path": "**/*.ts",
+      "rule": "When validating persisted identifiers that the server normalizes (for example by trimming), normalize them the same way before comparison and return the normalized value so client-side checks match server responses.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.test.ts",
+      "rule": "Ensure test fixtures and request payloads actually include the credential or token named in the test's intent so the test exercises the intended path rather than a credential-less branch.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.ts",
+      "rule": "When the server confirms a shared resource is permanently gone, clear all shared records for that resource regardless of whether the current tab holds a session token, while preserving newer-token protection for stale restore refusals.",
+      "merge_system_rule": true
     }
   ]
 }
