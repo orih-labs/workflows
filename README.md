@@ -2,12 +2,10 @@
 
 This repository hosts reusable GitHub Actions workflows for the `orih-labs` organization — running 100% on GitHub Actions with **no external server and no database**.
 
-It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
+It provides the **OpenCodeReview + CodeRabbit** workflow:
 
-- **`open-code-review.yml`** (`alibaba/open-code-review`): incremental, sticky-summary, auto-resolving PR reviewer tuned for **OpenCode Go (`deepseek-v4.1-flash`)** with `thinking: disabled`, `x-opencode-session`, progress/status updates, all findings inline by default, inline `@orih explain` / `@orih resolve` commands, emoji reactions, AI-agent fix prompts, an optional LLM walkthrough, silent auto-resolution of outdated findings (the count is folded into the sticky summary instead of a per-thread reply), hourly verification of resolved findings via `reopen-resolved-poll.yml` (reopens a thread whose finding still reproduces at head), and `auto_approve_when_clean` (default `"true"`).
+- **`open-code-review.yml`** (`alibaba/open-code-review`): incremental, sticky-summary, auto-resolving PR reviewer tuned for **OpenCode Go (`deepseek-v4.1-flash`)** with `effort: "high"`, `llm_reasoning_effort: "high"` (skipped on `anthropic`), `x-opencode-session`, progress/status updates, `route_severity_below: "low"` + `route_categories: "style,documentation"` by default, trusted `baseRef` repository guidance (`AGENTS.md`, `CLAUDE.md`, `docs/architecture.md`) in background context, inline `@orih explain` / `@orih resolve` commands, emoji reactions, AI-agent fix prompts, an optional LLM walkthrough, silent auto-resolution of outdated findings (the count is folded into the sticky summary instead of a per-thread reply), hourly verification of resolved findings via `reopen-resolved-poll.yml` (reopens a thread whose finding still reproduces at head), and `auto_approve_when_clean` (default `"true"`).
 - **CodeRabbit clean gate**: once OCR finishes with zero findings, automatically posts `@coderabbitai review` (using optional human PAT `CODERABBIT_TRIGGER_TOKEN`) or posts a manual trigger reminder.
-- **`learn-from-coderabbit.yml`**: listens for `coderabbitai[bot]` reviews across any org repository, distills new reusable rules with `deepseek-v4.1-flash`, and opens a PR in **`orih-labs/workflows`** updating [`rules/global-learnings.md`](rules/global-learnings.md) and [`rules/global-rule.json`](rules/global-rule.json) — which `open-code-review.yml` merges automatically on every future PR across the organization. The source PR's OCR sticky summary is updated with the new rules.
-- **`learn-from-ocr.yml`**: repository-scoped learning loop for OCR's own findings. After a finding is resolved (manually or by the outdated sweep), the resolved-but-unlearned threads are triaged on the next review run: each one is re-verified against the current code before anything is learned, the triage verdict is posted as a thread reply, and only findings judged false positives are distilled into suppression rules that open a PR against the repository's own rules file (`.opencodereview/rule.json`), which the next review merges automatically. A human merges the PR; the loop never auto-merges.
 
 ---
 
@@ -30,16 +28,12 @@ It provides the **OpenCodeReview + CodeRabbit + Learn Loop**:
 │   │   ├── trigger-coderabbit.cjs
 │   │   ├── inline-command.cjs       # @orih explain / @orih resolve in inline threads
 │   │   ├── status-finalize.cjs      # Completion/failure summary + walkthrough/learnings
-│   │   ├── command-reaction-finalize.cjs
-│   │   ├── learn-from-coderabbit.cjs
-│   │   └── learn-from-ocr.cjs       # Triages resolved OCR threads and distills repo rules
+│   │   └── command-reaction-finalize.cjs
 │   └── workflows/
 │       ├── code-review.yml              # Unified reusable workflow (entrypoint for all repos)
 │       ├── code-review-caller.yml       # Dogfood caller for this repository
 │       ├── open-code-review.yml         # Internal OCR workflow + CodeRabbit clean gate (thin wrappers)
-│       ├── reopen-resolved-poll.yml     # Hourly (`23 * * * *`) re-check of resolved OCR findings
-│       ├── learn-from-coderabbit.yml    # Internal Hermes-style global learning loop (thin wrapper)
-│       └── learn-from-ocr.yml           # Internal repository-scoped OCR learning loop (thin wrapper)
+│       └── reopen-resolved-poll.yml     # Hourly (`23 * * * *`) re-check of resolved OCR findings
 ├── rules/
 │   ├── global-learnings.md          # Human-readable global rules log
 │   └── global-rule.json             # Global OpenCodeReview rules (auto-merged)
@@ -109,6 +103,8 @@ cp templates/code-review-caller.yml /path/to/target-repo/.github/workflows/code-
 
 `walkthrough` can be set to `"false"` in the caller if you want to skip the optional LLM PR walkthrough.
 
+Automated rule distillation (`learn-from-coderabbit.yml` and `learn-from-ocr.yml`) has been removed to avoid noisy bot PRs, extra skipped checks, and dead code. Prefer curated global rules in `rules/global-rule.json` plus repository-specific guidance in `AGENTS.md`, `CLAUDE.md`, `docs/architecture.md`, or `.opencodereview/rule.json`.
+
 ### CodeRabbit Configuration (Web Dashboard)
 
 CodeRabbit does not support loading `.coderabbit.yaml` from a separate central repository, so manage it centrally in the **CodeRabbit organization dashboard** (`https://app.coderabbit.ai` → **Settings > Reviews**) with **no per-repo `.coderabbit.yaml` file**:
@@ -123,16 +119,12 @@ CodeRabbit does not support loading `.coderabbit.yaml` from a separate central r
 
 ```text
 PR opened / updated (non-draft, non-bot)
-  └─ OpenCodeReview runs (deepseek-v4.1-flash, OpenCode Go, thinking disabled)
+  └─ OpenCodeReview runs (deepseek-v4.1-flash, OpenCode Go, effort & reasoning_effort: high)
        ├─ Findings posted? -> Fix them & push (OCR runs incrementally & auto-resolves fixed threads)
        └─ 0 findings?      -> Auto-approves PR (auto_approve_when_clean: "true") and
                               posts "@coderabbitai review" (if CODERABBIT_TRIGGER_TOKEN is set)
                               or posts a reminder to trigger CodeRabbit manually
                                 └─ CodeRabbit posts review (coderabbitai[bot])
-                                     └─ learn-from-coderabbit.yml extracts new reusable rules
-                                          └─ Opens PR in orih-labs/workflows updating:
-                                               • rules/global-learnings.md (org-wide log)
-                                               • rules/global-rule.json    (merged by OCR on every org repo)
 ```
 
 ### Loop-Safety & Security Guards
@@ -155,17 +147,15 @@ PR opened / updated (non-draft, non-bot)
   - At most 10 LLM verifications per run (unchanged-anchor checks are free and always run); the run log prints the updated count. The App must be installed on the repositories to poll, and the workflow reuses `APP_ID` / `APP_PRIVATE_KEY` — no new secret.
   - Expect up to an hour of latency between a fix being reverted and the thread reopening, and re-check state to lag the schedule if the workflow is disabled on the default branch.
   - While any OpenCodeReview thread is unresolved, `auto-approve.cjs` refuses to approve (it reads thread state from the API on every run) and dismisses an existing bot approval submitted at the same head, so a reopened finding re-blocks the gate.
-- `learn-from-coderabbit.yml` fires only on `pull_request_review` (`submitted`) authored by `coderabbitai[bot]`, skips fork PRs, and skips `chore/learn-coderabbit-*` branches to prevent infinite loops.
-- Learning rules are **never** pushed directly to the default branch — every update arrives as a Conventional Commits PR (`chore(review): learn rules from coderabbit pr #<n>`).
 
 ### Review UX and Interactions
 
 - **One sticky summary per PR:** OpenCodeReview reuses a single top-level comment for progress and the final summary. During a run it shows a text checklist (context/rules loaded, files/lines changed, review in progress, inline publication, final checks) with a link to the workflow logs; no GIF or external asset is used. At the end the comment contains a completion/failure status, the OCR coverage summary, and optional walkthrough/learnings sections.
-- **Findings are inline by default:** `route_severity_below` and `route_categories` default to empty, so every finding with a valid diff line is posted inline. Only findings without valid line info, or inline comments the GitHub API rejects, fall back to the summary with an explicit warning.
+- **Routing defaults:** `route_severity_below` defaults to `"low"` and `route_categories` defaults to `"style,documentation"`, so `low`, `style`, and `documentation` findings route to the sticky summary while `medium`, `high`, and `critical` findings in other categories are posted inline. Callers can override either input (empty string keeps every finding inline). Only findings without valid line info, or inline comments the GitHub API rejects, also fall back to the summary with an explicit warning.
 - **Emoji reactions:** on `@orih` command comments and inline commands the bot reacts with 👀 while working, then replaces it with 🎉 (clean/zero findings), 🚀 (completed), or 😕 (failed/error). Reactions are best-effort and never fail a review. GitHub does not emit Actions events for reactions, so reactions are acknowledgements — commands are driven by comments. Thread resolutions emit no Actions event either (webhook only), which is why resolved findings are re-checked by `reopen-resolved-poll.yml` on a schedule. Outdated findings that the OCR action auto-resolves are fixed silently: its `comments_resolved` output is folded into the sticky summary (`Auto-resolved N outdated finding(s)`) instead of a per-thread reply, while the explicit `@orih resolve` command still replies inline.
 - **Inline comment enhancements:** new inline comments from the current run receive a short footer with the `@orih explain` / `@orih resolve` hints and a collapsible “Prompt for AI agents” block containing path, line, finding context, and safety instructions.
 - **Walkthrough:** when `walkthrough` is `"true"` (default) and `llm_protocol` is `openai`, a concise LLM walkthrough (overview, grouped file table, change type, estimated review effort) is added to the sticky summary. Failure to generate it is non-fatal and leaves the OCR summary intact.
-- **Learnings transparency:** the completion summary lists the merged global/repo rules loaded for the run in a collapsed `Learnings used` section. When `learn-from-coderabbit.yml` opens a global learning PR, it appends a `Learnings added` section to the source PR's sticky summary (falling back to a top-level comment only if no OCR summary exists).
+- **Learnings transparency:** the completion summary lists the merged global/repo rules loaded for the run in a collapsed `Learnings used` section.
 - **Checkpoint and failure safety:** the progress comment preserves `<!-- ocr-checkpoint:v1 ... -->` markers so incremental ranges keep working, and embeds a compact backup of the previous summary so a cancelled run does not lose it. A same-head no-op restores the previous summary; failures restore the previous summary/checkpoint (or show an error with logs when there is none); an ownership marker prevents a cancelled/stale run from overwriting a newer run's comment. Auto-approval and CodeRabbit triggers are skipped when OCR reports `publication_stop_reason`. `<code-review.yml>` concurrency: `pull_request` runs and `@orih review`/`@orih full` commands share the `review` group and cancel each other (`cancel-in-progress: true`; literal `startsWith` in Actions expressions, so typo/spacing variants accepted by the script parser run in their own `command-<id>` group), while every other command invocation (issue comment or inline review comment) gets its own `command-<comment id>` group with `cancel-in-progress: false`, so they never cancel a running review and are never cancelled by it. `reopen-resolved-poll.yml` has its own `reopen-resolved-poll` group (`cancel-in-progress: false`), so a scheduled poll never runs concurrently with itself and never touches a review run.
 - **Limitations:** per-file progress is streamed to the workflow logs (`stream_progress: true`), not updated live inside the comment (the upstream OCR action reviews and publishes in one step). `@orih explain` and the LLM walkthrough require `llm_protocol: openai`; other protocols are skipped gracefully.
 

@@ -66,7 +66,7 @@ async function resolvePrContext({ core, env }) {
   core.setOutput('pr_files', meta.prFiles);
   core.setOutput('pr_additions', meta.prAdditions);
   core.setOutput('pr_deletions', meta.prDeletions);
-  return headSha;
+  return { baseRef, headSha };
 }
 
 async function loadGlobalRules({ owner, env, core }) {
@@ -177,7 +177,98 @@ async function loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJ
   return loadWorkflowChunks({ owner, refs, headersRaw });
 }
 
-async function resolveBackground({ core, env, runnerTemp, headSha }) {
+const REPO_GUIDANCE_FILES = ['AGENTS.md', 'CLAUDE.md', 'docs/architecture.md'];
+const REPO_GUIDANCE_PER_FILE_LIMIT = 10000;
+const REPO_GUIDANCE_TOTAL_LIMIT = 20000;
+
+function sliceUtf8Bytes(text, maxBytes) {
+  const input = String(text || '');
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(input, 'utf8') <= maxBytes) return input;
+  let bytes = 0;
+  let out = '';
+  for (const ch of input) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+async function fetchGuidanceFile({ owner, repo, filePath, ref, headersRaw, core, fetchFn = fetch }) {
+  try {
+    const resp = await fetchFn(contentsUrl(owner, repo, filePath, ref), { headers: headersRaw });
+    if (!resp.ok) return '';
+    return (await resp.text()).trim();
+  } catch (err) {
+    core.warning(`Could not read repo guidance file ${filePath} at ${ref}: ${err.message}`);
+    return '';
+  }
+}
+
+function formatGuidanceChunk(filePath, trimmed, room) {
+  let slice = sliceUtf8Bytes(trimmed, room);
+  const fullBytes = Buffer.byteLength(trimmed, 'utf8');
+  let bytes = Buffer.byteLength(slice, 'utf8');
+  let truncated = '';
+  if (bytes < fullBytes) {
+    const lastNewline = slice.lastIndexOf('\n');
+    if (lastNewline > 0) {
+      slice = slice.slice(0, lastNewline);
+      bytes = Buffer.byteLength(slice, 'utf8');
+    }
+    const fenceCount = (slice.match(/^```/gm) || []).length;
+    const closeFence = fenceCount % 2 === 1 ? '\n```' : '';
+    truncated = `${closeFence}\n\n_(truncated)_`;
+  }
+  return {
+    chunk: `### Repository guidance: ${filePath}\n\n${slice}${truncated}`,
+    bytes,
+  };
+}
+
+async function loadRepoGuidance({ owner, repo, baseRef, headersRaw, core, fetchFn = fetch }) {
+  if (!owner || !repo || !baseRef) return { chunks: [], totalBytes: 0 };
+  const chunks = [];
+  let totalBytes = 0;
+  for (const filePath of REPO_GUIDANCE_FILES) {
+    if (totalBytes >= REPO_GUIDANCE_TOTAL_LIMIT) break;
+    const trimmed = await fetchGuidanceFile({ owner, repo, filePath, ref: baseRef, headersRaw, core, fetchFn });
+    if (!trimmed) continue;
+    const room = Math.min(REPO_GUIDANCE_PER_FILE_LIMIT, REPO_GUIDANCE_TOTAL_LIMIT - totalBytes);
+    const { chunk, bytes } = formatGuidanceChunk(filePath, trimmed, room);
+    if (bytes === 0) break;
+    chunks.push(chunk);
+    totalBytes += bytes;
+  }
+  return { chunks, totalBytes };
+}
+
+async function collectBackgroundSections({ owner, repo, pr, baseRef, headSha, headersRaw, headersJson, core }) {
+  const sections = [];
+  try {
+    const guidance = await loadRepoGuidance({ owner, repo, baseRef, headersRaw, core });
+    if (guidance.chunks.length > 0) {
+      sections.push(`Repository architecture and review guidance (from ${owner}/${repo}@${baseRef}):\n\n${guidance.chunks.join('\n\n')}`);
+      core.info(`Loaded ${guidance.chunks.length} repo guidance file(s) from ${baseRef} into OCR background (${guidance.totalBytes} bytes).`);
+    }
+  } catch (err) {
+    core.warning(`Failed to load repo guidance background: ${err.message}`);
+  }
+  try {
+    const { chunks, totalBytes } = await loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJson, core });
+    if (chunks.length > 0) {
+      sections.push(`Referenced organization reusable workflows (read from the exact pinned ref):\n\n${chunks.join('\n\n')}`);
+      core.info(`Loaded ${chunks.length} referenced reusable workflow(s) into OCR background (${totalBytes} bytes).`);
+    }
+  } catch (err) {
+    core.warning(`Failed to load reusable workflow background: ${err.message}`);
+  }
+  return sections;
+}
+
+async function resolveBackground({ core, env, runnerTemp, baseRef, headSha }) {
   const owner = env.REPO_OWNER || '';
   const repo = (env.GITHUB_REPOSITORY || '').split('/')[1] || '';
   const pr = env.PR_NUMBER || '';
@@ -199,15 +290,19 @@ async function resolveBackground({ core, env, runnerTemp, headSha }) {
   });
   const headersRaw = apiHeaders('application/vnd.github.raw');
   const headersJson = apiHeaders('application/vnd.github+json');
-  try {
-    const { chunks, totalBytes } = await loadPrBackground({ owner, repo, pr, headSha, headersRaw, headersJson, core });
-    if (chunks.length > 0) {
-      const out = `Referenced organization reusable workflows (read from the exact pinned ref):\n\n${chunks.join('\n\n')}`;
-      fs.writeFileSync(bgOut, out, 'utf8');
-      core.info(`Loaded ${chunks.length} referenced reusable workflow(s) into OCR background (${totalBytes} bytes).`);
-    }
-  } catch (err) {
-    core.warning(`Failed to load reusable workflow background: ${err.message}`);
+  const sections = await collectBackgroundSections({
+    owner,
+    repo,
+    pr,
+    baseRef,
+    headSha,
+    headersRaw,
+    headersJson,
+    core,
+  });
+
+  if (sections.length > 0) {
+    fs.writeFileSync(bgOut, sections.join('\n\n---\n\n'), 'utf8');
   }
 
   core.setOutput('background', fs.readFileSync(bgOut, 'utf8'));
@@ -216,8 +311,11 @@ async function resolveBackground({ core, env, runnerTemp, headSha }) {
 module.exports = async ({ github, core }) => {
   const env = process.env;
   const runnerTemp = env.RUNNER_TEMP || '/tmp';
-  const headSha = await resolvePrContext({ github, core, env });
+  const { baseRef, headSha } = await resolvePrContext({ github, core, env });
   await resolveRules({ core, env, runnerTemp });
-  await resolveBackground({ core, env, runnerTemp, headSha });
+  await resolveBackground({ core, env, runnerTemp, baseRef, headSha });
   core.setOutput('pr_number', env.PR_NUMBER || '');
 };
+
+module.exports.sliceUtf8Bytes = sliceUtf8Bytes;
+module.exports.loadRepoGuidance = loadRepoGuidance;

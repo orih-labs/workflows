@@ -24,10 +24,15 @@ on:
         type: string
         default: "300"
       llm_extra_body:
-        description: "Extra JSON body merged into LLM requests (default disables thinking for lower latency)"
+        description: "Extra JSON body merged into LLM requests (default keeps thinking enabled so llm_reasoning_effort takes effect)"
         required: false
         type: string
-        default: '{"thinking": {"type": "disabled"}}'
+        default: '{}'
+      llm_reasoning_effort:
+        description: "Reasoning depth (minimal, low, medium, high, max) sent as reasoning_effort via llm.extra_body for OpenAI-compatible endpoints"
+        required: false
+        type: string
+        default: "high"
       language:
         description: "Review output language"
         required: false
@@ -37,7 +42,7 @@ on:
         description: "Review effort preset (low, medium, high). Empty uses OCR default."
         required: false
         type: string
-        default: ""
+        default: "high"
       global_rules_repo:
         description: "Repository in the same org containing the global OCR rules JSON"
         required: false
@@ -262,6 +267,7 @@ jobs:
           llm_use_anthropic: ${{ inputs.llm_protocol == 'anthropic' && 'true' || 'false' }}
           llm_extra_headers: ${{ steps.creds.outputs.extra_headers }}
           llm_extra_body: ${{ inputs.llm_extra_body }}
+          llm_reasoning_effort: ${{ inputs.llm_protocol != 'anthropic' && inputs.llm_reasoning_effort || '' }}
           llm_timeout: ${{ inputs.llm_timeout }}
           language: ${{ inputs.language }}
           effort: ${{ inputs.effort }}
