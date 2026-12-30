@@ -14,6 +14,21 @@
       "path": "**/*.md",
       "rule": "When changing password, token, or credential validation rules, update setup instructions and example environment files to use generation commands that satisfy the new policy.",
       "merge_system_rule": true
+    },
+    {
+      "path": "**/*",
+      "rule": "Check the documentation that owns a behavior before reporting it as a regression; documented behavior is context, not automatic proof of a bug, and it does not exempt the behavior from correctness or security review. When documentation and code disagree, report the mismatch citing the page by path and judge from evidence which side regressed instead of presuming it.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*",
+      "rule": "Report only findings anchored to an exact line of the current code and a concrete failure scenario reachable in this repository; state every assumption a speculative chain depends on and lower the severity accordingly.",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*",
+      "rule": "A missing or suggested test is not a correctness finding; phrase coverage gaps as test suggestions in the review summary instead of opening inline correctness findings.",
+      "merge_system_rule": true
     }
   ]
 }
