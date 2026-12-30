@@ -17,7 +17,12 @@ on:
         description: "OpenCodeReview effort preset (low, medium, high). Empty uses OCR default."
         required: false
         type: string
-        default: ""
+        default: "high"
+      llm_reasoning_effort:
+        description: "Model reasoning depth (minimal, low, medium, high, max) sent as reasoning_effort via llm.extra_body for OpenAI-compatible endpoints."
+        required: false
+        type: string
+        default: "high"
       walkthrough:
         description: "Generate a concise LLM walkthrough and inject it into the sticky summary"
         required: false
@@ -53,6 +58,11 @@ on:
         required: false
         type: string
         default: "workflows"
+      enable_coderabbit_learn:
+        description: "Automatically distill CodeRabbit reviews into global rules PRs (disabled by default to reduce repo-specific noise; prefer learn-from-ocr)"
+        required: false
+        type: string
+        default: "false"
 
 permissions: {}
 
@@ -99,6 +109,7 @@ jobs:
       llm_url: ${{ inputs.llm_url }}
       llm_model: ${{ inputs.llm_model }}
       effort: ${{ inputs.effort }}
+      llm_reasoning_effort: ${{ inputs.llm_reasoning_effort }}
       walkthrough: ${{ inputs.walkthrough }}
       route_severity_below: ${{ inputs.route_severity_below }}
       route_categories: ${{ inputs.route_categories }}
@@ -111,6 +122,7 @@ jobs:
   learn:
     name: Distill CodeRabbit Feedback
     if: >-
+      inputs.enable_coderabbit_learn == 'true' &&
       github.event_name == 'pull_request_review' &&
       github.event.review.user.login == 'coderabbitai[bot]' &&
       (github.event.review.state == 'commented' || github.event.review.state == 'changes_requested') &&
