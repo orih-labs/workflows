@@ -2,7 +2,6 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const enhance = require('../enhance-inline-comments.cjs');
-const learn = require('../learn-from-coderabbit.cjs');
 const statusFinalize = require('../status-finalize.cjs');
 const { stripTrailingSlashes } = require('../lib/llm.cjs');
 
@@ -58,20 +57,4 @@ test('stripWalkthrough strips one fenced wrapper and surrounding whitespace', ()
   for (const [input, expected] of cases) {
     assert.equal(statusFinalize.stripWalkthrough(input), expected, input);
   }
-});
-
-test('parseRules accepts fenced and bare json with trailing whitespace', () => {
-  const core = { warning() {} };
-  const rule = { rules: [{ path: '**/*', rule: 'Do X' }] };
-  const inputs = [
-    `\`\`\`json\n${JSON.stringify(rule)}\n\`\`\``,
-    `\`\`\`\n${JSON.stringify(rule)}\n\`\`\`   `,
-    JSON.stringify(rule),
-  ];
-  for (const raw of inputs) {
-    const parsed = learn.parseRules(raw, core);
-    assert.equal(parsed.length, 1, raw);
-    assert.equal(parsed[0].rule, 'Do X');
-  }
-  assert.equal(learn.parseRules('not json', core), null);
 });
