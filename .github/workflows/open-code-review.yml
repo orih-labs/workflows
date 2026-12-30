@@ -267,7 +267,7 @@ jobs:
           llm_use_anthropic: ${{ inputs.llm_protocol == 'anthropic' && 'true' || 'false' }}
           llm_extra_headers: ${{ steps.creds.outputs.extra_headers }}
           llm_extra_body: ${{ inputs.llm_extra_body }}
-          llm_reasoning_effort: ${{ inputs.llm_reasoning_effort }}
+          llm_reasoning_effort: ${{ inputs.llm_protocol == 'anthropic' && '' || inputs.llm_reasoning_effort }}
           llm_timeout: ${{ inputs.llm_timeout }}
           language: ${{ inputs.language }}
           effort: ${{ inputs.effort }}

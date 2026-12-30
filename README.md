@@ -109,6 +109,13 @@ cp templates/code-review-caller.yml /path/to/target-repo/.github/workflows/code-
 
 `walkthrough` can be set to `"false"` in the caller if you want to skip the optional LLM PR walkthrough.
 
+`enable_coderabbit_learn` defaults to `"false"` to avoid leaking single-PR domain rules into `rules/global-rule.json` (`learn-from-ocr.yml` remains active for repository-local false positives). Add `with:` to the caller if you want to opt in to automatic CodeRabbit distillation:
+
+```yaml
+    with:
+      enable_coderabbit_learn: "true"
+```
+
 ### CodeRabbit Configuration (Web Dashboard)
 
 CodeRabbit does not support loading `.coderabbit.yaml` from a separate central repository, so manage it centrally in the **CodeRabbit organization dashboard** (`https://app.coderabbit.ai` → **Settings > Reviews**) with **no per-repo `.coderabbit.yaml` file**:
@@ -123,13 +130,13 @@ CodeRabbit does not support loading `.coderabbit.yaml` from a separate central r
 
 ```text
 PR opened / updated (non-draft, non-bot)
-  └─ OpenCodeReview runs (deepseek-v4.1-flash, OpenCode Go, thinking disabled)
+  └─ OpenCodeReview runs (deepseek-v4.1-flash, OpenCode Go, effort & reasoning_effort: high)
        ├─ Findings posted? -> Fix them & push (OCR runs incrementally & auto-resolves fixed threads)
        └─ 0 findings?      -> Auto-approves PR (auto_approve_when_clean: "true") and
                               posts "@coderabbitai review" (if CODERABBIT_TRIGGER_TOKEN is set)
                               or posts a reminder to trigger CodeRabbit manually
                                 └─ CodeRabbit posts review (coderabbitai[bot])
-                                     └─ learn-from-coderabbit.yml extracts new reusable rules
+                                     └─ learn-from-coderabbit.yml (opt-in: enable_coderabbit_learn: "true")
                                           └─ Opens PR in orih-labs/workflows updating:
                                                • rules/global-learnings.md (org-wide log)
                                                • rules/global-rule.json    (merged by OCR on every org repo)
