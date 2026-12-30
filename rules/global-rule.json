@@ -29,6 +29,11 @@
       "path": "**/*",
       "rule": "A missing or suggested test is not a correctness finding; phrase coverage gaps as test suggestions in the review summary instead of opening inline correctness findings.",
       "merge_system_rule": true
+    },
+    {
+      "path": "**/*",
+      "rule": "When disabling, replacing, or removing a workflow, feature, or helper, flag any unused files, exports, imports, tests, or documentation left behind as dead code.",
+      "merge_system_rule": true
     }
   ]
 }

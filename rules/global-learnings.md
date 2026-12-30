@@ -19,3 +19,7 @@ Distilled by hand from the verified OpenCodeReview false positive on `apps/serve
 - **[process]** (`**/*`) Check the documentation that owns a behavior before reporting it as a regression; documented behavior is context, not automatic proof of a bug, and it does not exempt the behavior from correctness or security review. When documentation and code disagree, report the mismatch citing the page by path and judge from evidence which side regressed instead of presuming it. Softened after review on orih-labs/workflows#21; the strict, docs-authoritative form stays in `planning-poker`, whose update-wiki policy makes the pages the source of truth.
 - **[process]** (`**/*`) Anchor every finding to an exact line of the current code plus a concrete, reachable failure scenario; speculative chains must state their assumptions and lower their severity.
 - **[process]** (`**/*`) Missing test coverage is a suggestion for the review summary, not an inline correctness finding.
+
+## Curated org-wide rules (2026-12-30)
+
+- **[maintainability]** (`**/*`) When disabling, replacing, or removing a workflow, feature, or helper, flag any unused files, exports, imports, tests, or documentation left behind as dead code.
