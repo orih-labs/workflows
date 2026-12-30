@@ -109,12 +109,7 @@ cp templates/code-review-caller.yml /path/to/target-repo/.github/workflows/code-
 
 `walkthrough` can be set to `"false"` in the caller if you want to skip the optional LLM PR walkthrough.
 
-`enable_coderabbit_learn` defaults to `"false"` to avoid leaking single-PR domain rules into `rules/global-rule.json` (`learn-from-ocr.yml` remains active for repository-local false positives). Add `with:` to the caller if you want to opt in to automatic CodeRabbit distillation:
-
-```yaml
-    with:
-      enable_coderabbit_learn: "true"
-```
+Automated rule distillation jobs (`learn-from-coderabbit.yml` and `learn-from-ocr.yml`) are removed from the default `code-review.yml` flow to avoid noisy bot PRs and extra skipped checks. Prefer curated global rules in `rules/global-rule.json` plus repository-specific guidance in `AGENTS.md`, `CLAUDE.md`, `docs/architecture.md`, or `.opencodereview/rule.json`.
 
 ### CodeRabbit Configuration (Web Dashboard)
 
@@ -136,10 +131,6 @@ PR opened / updated (non-draft, non-bot)
                               posts "@coderabbitai review" (if CODERABBIT_TRIGGER_TOKEN is set)
                               or posts a reminder to trigger CodeRabbit manually
                                 └─ CodeRabbit posts review (coderabbitai[bot])
-                                     └─ learn-from-coderabbit.yml (opt-in: enable_coderabbit_learn: "true")
-                                          └─ Opens PR in orih-labs/workflows updating:
-                                               • rules/global-learnings.md (org-wide log)
-                                               • rules/global-rule.json    (merged by OCR on every org repo)
 ```
 
 ### Loop-Safety & Security Guards

@@ -54,15 +54,10 @@ on:
         type: string
         default: "true"
       global_rules_repo:
-        description: "Repository in the same org holding global OCR rules and receiving learned rules PRs"
+        description: "Repository in the same org holding global OCR rules"
         required: false
         type: string
         default: "workflows"
-      enable_coderabbit_learn:
-        description: "Automatically distill CodeRabbit reviews into global rules PRs (disabled by default to reduce repo-specific noise; prefer learn-from-ocr)"
-        required: false
-        type: string
-        default: "false"
 
 permissions: {}
 
@@ -117,67 +112,4 @@ jobs:
       trigger_coderabbit_when_clean: ${{ inputs.trigger_coderabbit_when_clean }}
       auto_approve_when_clean: ${{ inputs.auto_approve_when_clean }}
       global_rules_repo: ${{ inputs.global_rules_repo }}
-    secrets: inherit
-
-  learn:
-    name: Distill CodeRabbit Feedback
-    if: >-
-      inputs.enable_coderabbit_learn == 'true' &&
-      github.event_name == 'pull_request_review' &&
-      github.event.review.user.login == 'coderabbitai[bot]' &&
-      (github.event.review.state == 'commented' || github.event.review.state == 'changes_requested') &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !startsWith(github.event.pull_request.head.ref, 'chore/learn-')
-    concurrency:
-      group: learn-from-coderabbit-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: write
-      id-token: write
-    uses: ./.github/workflows/learn-from-coderabbit.yml
-    with:
-      llm_url: ${{ inputs.llm_url }}
-      llm_model: ${{ inputs.llm_model }}
-      target_repo: ${{ inputs.global_rules_repo }}
-      scripts_ref: ${{ inputs.scripts_ref }}
-    secrets: inherit
-
-  learn-ocr:
-    name: Learn from Resolved OCR Threads
-    # Sequenced after the OCR run so a `@orih resolve` command has resolved its
-    # threads before this job reads the thread state; `always()` keeps the
-    # learner alive when the review itself was skipped or failed, which carries
-    # no thread-state loss.
-    needs: [open-code-review]
-    if: >-
-      always() &&
-      (
-        github.event_name == 'pull_request' &&
-        !github.event.pull_request.draft &&
-        github.event.pull_request.user.type != 'Bot' &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        !startsWith(github.event.pull_request.head.ref, 'chore/learn-')
-      ) ||
-      (
-        github.event_name == 'issue_comment' &&
-        github.event.issue.pull_request != null &&
-        github.event.comment.user.type != 'Bot' &&
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-        startsWith(github.event.comment.body, '@orih resolve')
-      )
-    concurrency:
-      group: learn-from-ocr-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: true
-    permissions:
-      contents: write
-      issues: write
-      pull-requests: write
-      id-token: write
-    uses: ./.github/workflows/learn-from-ocr.yml
-    with:
-      llm_url: ${{ inputs.llm_url }}
-      llm_model: ${{ inputs.llm_model }}
-      scripts_ref: ${{ inputs.scripts_ref }}
     secrets: inherit
