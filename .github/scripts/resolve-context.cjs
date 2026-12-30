@@ -208,10 +208,20 @@ async function fetchGuidanceFile({ owner, repo, filePath, ref, headersRaw, core,
 }
 
 function formatGuidanceChunk(filePath, trimmed, room) {
-  const slice = sliceUtf8Bytes(trimmed, room);
-  const bytes = Buffer.byteLength(slice, 'utf8');
+  let slice = sliceUtf8Bytes(trimmed, room);
   const fullBytes = Buffer.byteLength(trimmed, 'utf8');
-  const truncated = bytes < fullBytes ? '\n\n_(truncated)_' : '';
+  let bytes = Buffer.byteLength(slice, 'utf8');
+  let truncated = '';
+  if (bytes < fullBytes) {
+    const lastNewline = slice.lastIndexOf('\n');
+    if (lastNewline > 0) {
+      slice = slice.slice(0, lastNewline);
+      bytes = Buffer.byteLength(slice, 'utf8');
+    }
+    const fenceCount = (slice.match(/^```/gm) || []).length;
+    const closeFence = fenceCount % 2 === 1 ? '\n```' : '';
+    truncated = `${closeFence}\n\n_(truncated)_`;
+  }
   return {
     chunk: `### Repository guidance: ${filePath}\n\n${slice}${truncated}`,
     bytes,

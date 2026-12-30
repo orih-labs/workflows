@@ -85,3 +85,30 @@ test('loadRepoGuidance warns and continues when a fetch throws', async () => {
   assert.equal(result.chunks.length, 1);
   assert.match(result.chunks[0], /CLAUDE\.md/);
 });
+
+test('loadRepoGuidance backs off to a newline and closes open code fences on truncation', async () => {
+  const doc = [
+    '# Guidance',
+    '```ts',
+    ...Array.from({ length: 400 }, (_, i) => `const line_${i} = 'abcdefghijklmnopqrstuvwxyz';`),
+    '```',
+  ].join('\n');
+  const fetchFn = async (url) => {
+    if (url.includes('AGENTS.md')) return { ok: true, status: 200, text: async () => doc };
+    return { ok: false, status: 404, text: async () => '' };
+  };
+  const core = makeCore();
+  const result = await loadRepoGuidance({
+    owner: 'orih-labs',
+    repo: 'planning-poker',
+    baseRef: 'main',
+    headersRaw: {},
+    core,
+    fetchFn,
+  });
+
+  assert.equal(result.chunks.length, 1);
+  const chunk = result.chunks[0];
+  assert.ok(chunk.includes('\n```\n\n_(truncated)_'));
+  assert.equal((chunk.match(/^```/gm) || []).length % 2, 0);
+});

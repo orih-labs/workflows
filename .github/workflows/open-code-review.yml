@@ -267,7 +267,7 @@ jobs:
           llm_use_anthropic: ${{ inputs.llm_protocol == 'anthropic' && 'true' || 'false' }}
           llm_extra_headers: ${{ steps.creds.outputs.extra_headers }}
           llm_extra_body: ${{ inputs.llm_extra_body }}
-          llm_reasoning_effort: ${{ inputs.llm_protocol == 'anthropic' && '' || inputs.llm_reasoning_effort }}
+          llm_reasoning_effort: ${{ inputs.llm_protocol != 'anthropic' && inputs.llm_reasoning_effort || '' }}
           llm_timeout: ${{ inputs.llm_timeout }}
           language: ${{ inputs.language }}
           effort: ${{ inputs.effort }}
@@ -387,7 +387,7 @@ jobs:
           LLM_MODEL: ${{ inputs.llm_model }}
           LLM_PROTOCOL: ${{ inputs.llm_protocol }}
           LLM_TIMEOUT: ${{ inputs.llm_timeout }}
-          LLM_EXTRA_BODY: ${{ inputs.llm_extra_body }}
+          LLM_EXTRA_BODY: '{"thinking": {"type": "disabled"}}'
           LLM_EXTRA_HEADERS: ${{ steps.creds.outputs.extra_headers }}
           LANGUAGE: ${{ inputs.language }}
         with:
@@ -432,7 +432,7 @@ jobs:
           LLM_MODEL: ${{ inputs.llm_model }}
           LLM_PROTOCOL: ${{ inputs.llm_protocol }}
           LLM_TIMEOUT: ${{ inputs.llm_timeout }}
-          LLM_EXTRA_BODY: ${{ inputs.llm_extra_body }}
+          LLM_EXTRA_BODY: '{"thinking": {"type": "disabled"}}'
           LLM_EXTRA_HEADERS: ${{ steps.creds.outputs.extra_headers }}
           LANGUAGE: ${{ inputs.language }}
         with:
